@@ -4,6 +4,34 @@ import AnnexTestSupport
 @testable import ClubhouseTransport
 @testable import CompanionDomain
 
+/// A computer publishing Agent Artifact versions; the manifest and byte checks under test are the store's.
+@MainActor private final class Spec09Artifacts: CompanionService {
+    private let transportID = UUID()
+    private var versions: [Int: (AnnexAgentArtifact.Manifest, [String: Data])] = [:]
+    /// Bytes served in place of the published ones.
+    var tampered: [String: Data] = [:]
+
+    func publish(version: Int, _ extra: [String: String]) throws {
+        var files = ["index.html": Data("<link rel=stylesheet href=style.css>".utf8)]
+        for (name, body) in extra { files[name] = Data(body.utf8) }
+        versions[version] = (try CompanionAgentArtifactFixture.manifest(id: "tides", version: version, files: files), files)
+    }
+    func agentArtifactScope(for target: CompanionTarget) -> CompanionAgentArtifactScope? {
+        .init(target: target, transportID: transportID, epoch: "epoch")
+    }
+    func agentArtifact(_ request: AnnexAgentArtifact.Request,
+                       scope: CompanionAgentArtifactScope) async throws -> AnnexAgentArtifact.Reply {
+        switch request {
+        case .manifest(_, let version):
+            if let published = versions[version] { return .manifest(published.0) }
+        case .asset(_, let version, _, let entry, _):
+            if let bytes = tampered[entry.name] ?? versions[version]?.1[entry.name] { return .asset(bytes, etag: nil) }
+        default: break
+        }
+        throw AnnexTransportError.malformedResponse
+    }
+}
+
 /// Wave 2 binding for Domain 09 (`file-and-gallery-previews.feature`, `html-preview-sandbox-and-source.feature`,
 /// `artifact-preview-isolation.feature`).
 ///
@@ -141,7 +169,8 @@ import AnnexTestSupport
             #expect(listing.entries.map(\.isDirectory) == entries.compactMap { BehaviorSpecFixtures.bool($0["isDirectory"]) })
 
             // A listing that also carries the archive is refused outright.
-            reply["base64"] = try #require(inputs["base64"])
+            let wholeArchive: AnnexJSON = try #require(inputs["base64"])
+            reply["base64"] = wholeArchive
             await #expect(throws: CompanionServiceError.self) { try await read(h, reply) }
         }
     }
@@ -185,47 +214,58 @@ import AnnexTestSupport
         }
     }
 
-    /// Go's counterpart of a sealed view: each opened page keeps the bytes it read and reaches only its own origin.
-    @Test func eachPageViewKeepsItsOwnCopyAndRefusesAnotherViewsURL() async throws {
+    /// The Agent Artifact scenario over the real store: verified download, one immutable copy per version, and a
+    /// scheme handler that serves only that copy.
+    @Test func eachArtifactVersionIsVerifiedAndServesOnlyItsOwnFiles() async throws {
         let sealed = try cases("sealedCompanions")
         let inputs = try #require(sealed.first).inputs
         let name = try #require(inputs["name"]?.string)
         let published = try #require(inputs["published"]?.string)
         let edited = try #require(inputs["edited"]?.string)
-        var onDisk = published
-        var reads = 0
-        let source = CompanionHTMLSiblingSource(document: "/work/report/index.html", windows: false,
-            resolve: { .file(path: $0, name: ($0 as NSString).lastPathComponent, kind: "text", size: nil) },
-            read: { path, admit in
-                try admit(.file(path: path, name: name, kind: "text", size: nil))
-                reads += 1
-                return .init(kind: "text", name: name, text: onDisk)
-            })
-        func load(_ loader: CompanionHTMLSiblingLoader) async throws -> String {
-            let asset: CompanionHTMLSiblingAsset = try await withCheckedThrowingContinuation { continuation in
-                loader.load(name, id: UUID()) { continuation.resume(with: $0) }
-            }
-            return String(decoding: asset.bytes, as: UTF8.self)
-        }
 
-        let view = CompanionHTMLSiblingLoader(source)
-        #expect(try await load(view) == sealed[0].expected["body"]?.string)
-        onDisk = edited
-        #expect(try await load(view) == sealed[0].expected["body"]?.string)
-        #expect(reads == 1)
-        let reopened = CompanionHTMLSiblingLoader(source)
-        #expect(try await load(reopened) == edited)
+        let desktop = Spec09Artifacts()
+        try desktop.publish(version: 1, [name: published])
+        let store = CompanionStore(service: desktop)
+        defer { store.shutdown() }
+        let scope = try #require(store.agentArtifactScope(for: CompanionPreviewService.target))
+        let first = try await store.agentArtifactSnapshot(scope, id: "tides", version: 1, expectedDigest: nil)
+        #expect(first.files[name] == Data((try #require(sealed[0].expected["body"]?.string)).utf8))
+
+        // An edit needs a new version; the copy already admitted does not change.
+        try desktop.publish(version: 2, [name: edited])
+        let second = try await store.agentArtifactSnapshot(scope, id: "tides", version: 2, expectedDigest: nil)
+        #expect(second.files[name] == Data(edited.utf8))
+        #expect(first.files[name] == Data(published.utf8))
+
+        // Manifest and scoped-file gates.
+        await #expect(throws: AnnexTransportError.malformedResponse) {
+            _ = try await store.agentArtifactSnapshot(scope, id: "tides", version: 1,
+                                                      expectedDigest: second.manifest.digest)
+        }
+        desktop.tampered = [name: Data(edited.utf8)]
+        await #expect(throws: AnnexTransportError.malformedResponse) {
+            _ = try await store.agentArtifactSnapshot(scope, id: "tides", version: 1, expectedDigest: nil)
+        }
+        let stale = CompanionAgentArtifactScope(target: scope.target, transportID: UUID(), epoch: scope.epoch)
+        await #expect(throws: AnnexTransportError.disconnected) {
+            _ = try await store.agentArtifactSnapshot(stale, id: "tides", version: 1, expectedDigest: nil)
+        }
 
         let status = try #require(sealed.last).expected
-        let own = CompanionHTMLSiblingOrigin(), other = CompanionHTMLSiblingOrigin()
-        func response(_ origin: CompanionHTMLSiblingOrigin) -> Int64 {
-            own.relativePath(for: URL(string: origin.folderURL + name)!) == name ? 200 : 403
+        let own = CompanionAgentArtifactPolicy(), other = CompanionAgentArtifactPolicy()
+        let csp = try CompanionAgentArtifactPolicy.csp(scripts: [], styles: [], sameOrigin: true)
+        func request(_ policy: CompanionAgentArtifactPolicy, _ path: String) throws -> URLRequest {
+            URLRequest(url: try #require(URL(string: policy.origin + path)))
         }
-        #expect(response(own) == status["ownStatus"]?.integer)
-        #expect(response(other) == status["otherStatus"]?.integer)
-        view.retire()
-        await #expect(throws: CancellationError.self) { _ = try await load(view) }
-        reopened.retire()
+        let served = own.response(for: try request(own, name), snapshot: first, csp: csp)
+        #expect(served?.1 == Data(published.utf8))
+        #expect(Int64(served?.0.statusCode ?? 403) == status["ownStatus"]?.integer)
+        let crossed = other.response(for: try request(own, name), snapshot: second, csp: csp)
+        #expect(Int64(crossed?.0.statusCode ?? 403) == status["otherStatus"]?.integer)
+        #expect(own.response(for: try request(own, "unlisted.css"), snapshot: first, csp: csp) == nil)
+        for header in ["Authorization", "Cookie", "Set-Cookie"] {
+            #expect(served?.0.value(forHTTPHeaderField: header) == nil)
+        }
     }
 
     @Test func aRetiredReadPublishesNoContent() async throws {
@@ -260,10 +300,14 @@ import AnnexTestSupport
     }
 
     @Test func theGalleryStartsAtTheOpenedImageAndEndsAtTheLast() throws {
-        let images: [CompanionContentReference] = ["one.png", "two.png", "three.png"].map { .file($0) }
-        let gallery = try #require(CompanionImageGallery(opening: images[1], confirmed: images))
+        // The names a received message offers: the recognized images as media, the text files as paths.
+        let offered = try #require(try cases("htmlNames").first)
+        let names = try #require(BehaviorSpecFixtures.stringArray(offered.inputs["names"]))
+        let text = try #require(try cases("receivedText").last?.inputs["name"]?.string)
+        let images = names.map { CompanionContentReference.image($0) }
+        let gallery = try #require(CompanionImageGallery(opening: images[1], confirmed: [.file(text)] + images))
         #expect(gallery.references == images)
         #expect(gallery.initialIndex == 1 && gallery.initialReference == images[1])
-        #expect(CompanionImageGallery(opening: .file("notes.md"), confirmed: images) == nil)
+        #expect(CompanionImageGallery(opening: .file(text), confirmed: [.file(text)] + images) == nil)
     }
 }

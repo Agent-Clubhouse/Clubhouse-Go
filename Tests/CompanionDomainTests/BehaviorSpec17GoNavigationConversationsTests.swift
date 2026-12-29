@@ -5,14 +5,12 @@ import AnnexTestSupport
 @testable import CompanionDomain
 
 @MainActor private final class Spec17Service: CompanionService {
-    var historyValue = CompanionHistory(items: [])
     var sendCount = 0
     var responses: [String] = []
     var holdsResponse = false
     private var responseGate: CheckedContinuation<Void, Never>?
     var isHoldingResponse: Bool { responseGate != nil }
 
-    func history(for target: CompanionTarget) async throws -> CompanionHistory { historyValue }
     func send(_ request: CompanionSendRequest) async throws -> CompanionCommandReceipt {
         sendCount += 1
         return .init(clientCommandID: request.clientCommandID)
@@ -219,23 +217,43 @@ private struct Spec17Target {
     @Test func reconnectRefreshesHistoryOnceAndKeepsTheDraft() async throws {
         let targets = try targets()
         let spec = try scenario("navigation", "historyRefresh")
-        let target = try pick(targets, spec["target"]?.string).target
+        let fixtureTarget = try pick(targets, spec["target"]?.string).target
         let session = try #require(spec["session"]?.string)
-        let before = try strings(spec["beforeDisconnect"])
-        let service = Spec17Service()
-        let store = CompanionStore(service: service)
-        defer { store.shutdown() }
-        store.apply(.hosts(hosts(targets)))
-        timeline(store, target, before.map(reply), session: session)
-        store.setDraft(try #require(spec["draft"]?.string), for: target)
+        let projectID = fixtureTarget.projectID, agentID = fixtureTarget.agentID
+        let target = CompanionTarget(hostID: LiveServiceHarness.hostID, projectID: projectID, agentID: agentID)
+        func history(_ ids: [String]) -> AnnexJSON {
+            LiveServiceHarness.chatSnapshot(session: session, fields: ["events": .array(ids.enumerated().map {
+                LiveServiceHarness.chatEvent(session, sequence: Int64($0.offset + 1), type: "agent_message",
+                                             data: ["messageId": .string($0.element), "text": .string($0.element)])
+            })])
+        }
+        let before = history(try strings(spec["beforeDisconnect"]))
+        let h = try await LiveServiceHarness.start(configure: { transport in
+            await transport.setProjects(.array([.object(["id": .string(projectID), "name": .string("Project")])]))
+            await transport.setAgents(.array([.object(["id": .string(agentID), "name": .string("Agent"),
+                                                       "status": .string("idle")])]))
+            await transport.setRead("chat", before)
+        })
+        defer { h.stop() }
+        h.store.selection = target
+        await h.store.load(target)
+        try await h.waitUntil { h.store.conversation(for: target).isLoaded }
+        h.store.setDraft(try #require(spec["draft"]?.string), for: target)
 
-        store.apply(.hosts(hosts(targets, connection: .reconnecting)))
-        service.historyValue = .init(items: try strings(spec["desktopHistory"]).map(reply), lastSequence: 2, sessionID: session)
-        store.apply(.hosts(hosts(targets)))
-        await store.load(target, force: true)
-        #expect(store.conversation(for: target).items.map(\.id) == (try strings(spec["expectedHistory"])).map { "message:\($0)" })
-        #expect(store.drafts[target] == spec["expectedDraft"]?.string)
-        #expect(service.sendCount == 0)
+        await h.transport.setRead("chat", history(try strings(spec["desktopHistory"])))
+        let reads = await h.transport.chatReads.count
+        // The connection drops and comes back after the missed events can no longer be replayed.
+        await h.transport.emit(.connection(.reconnecting(attempt: 1, delaySeconds: 0.5)))
+        try await h.waitUntil { h.host?.connection == .reconnecting }
+        await h.transport.emit(.resyncRequired(.replayGap))
+        await h.transport.emit(.connection(.connected))
+        let expected = try strings(spec["expectedHistory"]).map { "message:\($0)" }
+        try await h.waitUntil {
+            h.store.conversation(for: target).items.map(\.id) == expected && h.host?.connection == .connected
+        }
+        #expect(await h.transport.chatReads.count == reads + 1)
+        #expect(h.store.drafts[target] == spec["expectedDraft"]?.string)
+        #expect(await h.transport.executed.isEmpty)
     }
 
     // MARK: Needs you

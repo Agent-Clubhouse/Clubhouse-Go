@@ -24,15 +24,32 @@ import AnnexTestSupport
         payload["dispatcher"] = .object(dispatcher)
         payload["appUpdate"] = update
         payload["grantRequests"] = .array(grants)
-        var envelope = AnnexEnvelope(type: "snapshot", payload: .object(payload), lastSeq: 0, epoch: "epoch")
-        envelope.controlEpoch = "epoch"
-        let snapshot = envelope
+        let snapshot = envelope(payload, epoch: "epoch")
         let live = try await LiveServiceHarness.start { transport in
             for (key, value) in capabilities where key != "epoch" { await transport.setCapability(key, value) }
             await transport.setSnapshotOnConnect { snapshot }
         }
         try await live.waitUntil { live.host?.canControl == true && live.host?.appUpdate != nil }
         return Self(live: live)
+    }
+
+    private static func envelope(_ payload: [String: AnnexJSON], epoch: String) -> AnnexEnvelope {
+        var envelope = AnnexEnvelope(type: "snapshot", payload: .object(payload), lastSeq: 0, epoch: epoch)
+        envelope.controlEpoch = epoch
+        return envelope
+    }
+
+    /// Reconnects to the computer as a restarted process with no pending requests.
+    func restart(epoch: String, update: AnnexJSON) async throws {
+        guard case .object(var payload)? = try ContractFixtures.json("snapshot.json")["frame"]?["payload"] else {
+            throw AnnexTransportError.malformedResponse
+        }
+        payload["appUpdate"] = update
+        payload["grantRequests"] = .array([])
+        let snapshot = Self.envelope(payload, epoch: epoch)
+        await live.transport.setEpoch(epoch)
+        await live.transport.setSnapshotOnConnect { snapshot }
+        await live.service.reconnect(hostID: LiveServiceHarness.hostID)
     }
 
     func push(_ update: AnnexJSON) async {
@@ -90,7 +107,11 @@ struct BehaviorSpec22UpdatesDiagnosticsTelemetryTests {
             let percent = try #require(inputs["percent"])
             let desktop = try await Spec22Desktop.start(update: update("none", current: current, available: nil, progress: .integer(0)))
             defer { desktop.live.stop() }
-            await desktop.push(update("downloading", current: current, available: available, progress: percent))
+            // The person's own check starts it; the Desktop reports progress while it runs.
+            await desktop.live.transport.enqueue(.completed(
+                update("downloading", current: current, available: available, progress: percent)))
+            await desktop.live.store.checkAppUpdate(hostID: LiveServiceHarness.hostID)
+            #expect(await desktop.commands() == [.checkAppUpdate])
             try await desktop.live.waitUntil { desktop.live.host?.appUpdate?.state == .downloading }
 
             let shown = try #require(desktop.live.host?.appUpdate)
@@ -107,13 +128,16 @@ struct BehaviorSpec22UpdatesDiagnosticsTelemetryTests {
             try await desktop.live.waitUntil { desktop.live.host?.appUpdate?.state == .ready }
             #expect(desktop.live.host?.appUpdate?.currentVersion == current)
             #expect(desktop.live.host?.appUpdateApproval == nil)
-            #expect(await desktop.commands().isEmpty)
+            #expect(await desktop.commands() == [.checkAppUpdate], "A check never requests or approves a restart")
         }
     }
 
     /// Dispatcher-off parity: Desktop owns app update requests independently of Dispatcher (#4042).
     @Test(arguments: [true, false]) func aReadyUpdateCanBeRequestedWhetherOrNotDispatcherIsOn(dispatcherEnabled: Bool) async throws {
-        let desktop = try await Spec22Desktop.start(update: update("ready"), dispatcherEnabled: dispatcherEnabled)
+        let inputs = try #require(try cases("downloadProgress").first).inputs
+        let ready = update("ready", current: try #require(inputs["currentVersion"]?.string),
+                           available: try #require(inputs["availableVersion"]?.string))
+        let desktop = try await Spec22Desktop.start(update: ready, dispatcherEnabled: dispatcherEnabled)
         defer { desktop.live.stop() }
         #expect(desktop.live.host?.canRequestAppUpdate == true)
         await desktop.live.transport.enqueue(.completed(request("pending_approval", id: "grant_1")))
@@ -203,6 +227,31 @@ struct BehaviorSpec22UpdatesDiagnosticsTelemetryTests {
         }
     }
 
+    @Test func reconnectingAfterALostApprovalReplyShowsTheRunningVersionWithoutResending() async throws {
+        let entry = try #require(try cases("downloadProgress").first)
+        let previous = try #require(entry.inputs["currentVersion"]?.string)
+        let reviewed = try #require(entry.inputs["availableVersion"]?.string)
+        let approvalFixture = try ContractFixtures.json("snapshot-app-update-approval.json")
+        let grant = try #require(approvalFixture["grantRequest"])
+        let id = try #require(grant["requestId"]?.string)
+        let desktop = try await Spec22Desktop.start(
+            update: update("ready", current: previous, available: reviewed, request: request("pending_approval", id: id)),
+            grants: [grant])
+        defer { desktop.live.stop() }
+        try await desktop.live.waitUntil { desktop.live.host?.appUpdateApproval != nil }
+        let approval = try #require(desktop.live.host?.appUpdateApproval)
+        await desktop.live.transport.enqueue(.thrown(.commandOutcomeUnknown(commandID: "lost")))
+        await desktop.live.store.answer(approval, with: .allowOnce, updateMode: .now)
+        #expect(await desktop.commands().count == 1)
+
+        // The same trusted computer returns as a new process running the reviewed version.
+        try await desktop.restart(epoch: "epoch-2", update: update("none", current: reviewed, available: nil))
+        try await desktop.live.waitUntil { desktop.live.host?.appUpdate?.currentVersion == reviewed }
+        #expect(desktop.live.host?.appUpdate?.request == nil)
+        #expect(desktop.live.host?.appUpdateApproval == nil && desktop.live.host?.grantRequests.isEmpty == true)
+        #expect(await desktop.commands().count == 1, "The approval is not sent again")
+    }
+
     // MARK: Usage
 
     /// Turn de-duplication and aggregation are Desktop-only; Go renders the rolled-up figures it receives.
@@ -235,27 +284,60 @@ struct BehaviorSpec22UpdatesDiagnosticsTelemetryTests {
 
     /// The expected sentences are Desktop's `periodText` and `partialHistoryText` (`usage-format.ts`).
     @Test func partialUsageHistoryIsLabelledAsALowerBound() throws {
-        let lead = "Some turns since 2026-12-21 (UTC) may be missing, so these totals are a lower bound."
+        let day = try #require(try cases("usage").first?.inputs["day"]?.string)
+        let later = "2026-12-30"
+        #expect(later > day)
+        let lead = "Some turns since \(day) (UTC) may be missing, so these totals are a lower bound."
         func summary(_ extra: [String: AnnexJSON], recorded: Bool = true) throws -> CompanionUsageSummary {
             var fields: [String: AnnexJSON] = [
-                "days": .integer(7), "since": .string("2026-12-21"), "providers": .array([]), "roles": .array([]),
+                "days": .integer(7), "since": .string(day), "providers": .array([]), "roles": .array([]),
                 "otherProviders": .array([]), "noLines": .bool(false), "linesRecorded": .bool(recorded)]
             fields.merge(extra) { _, new in new }
             return try CompanionUsageSummary(json: .object(fields))
         }
         let older = try summary([:])
         #expect(older.coverageStart == nil && older.partialHistory == nil)
-        #expect(older.periodText == "Since 2026-12-21 (UTC)" && older.partialHistoryText == nil)
+        #expect(older.periodText == "Since \(day) (UTC)" && older.partialHistoryText == nil)
 
-        let gap: [String: AnnexJSON] = ["partialHistory": .bool(true), "coverageStart": .string("2026-12-24")]
+        let gap: [String: AnnexJSON] = ["partialHistory": .bool(true), "coverageStart": .string(later)]
         let partial = try summary(gap)
-        #expect(partial.coverageStart == "2026-12-24")
-        #expect(partial.periodText == "Since 2026-12-21 (UTC) · partial")
+        #expect(partial.coverageStart == later)
+        #expect(partial.periodText == "Since \(day) (UTC) · partial")
         #expect(partial.partialHistoryText == lead
-            + " Usage history has no known gap from 2026-12-24 (UTC). Turns recorded before then are still counted.")
+            + " Usage history has no known gap from \(later) (UTC). Turns recorded before then are still counted.")
         #expect(try summary(gap, recorded: false).partialHistoryText == lead)
         #expect(try summary(["partialHistory": .bool(true)]).partialHistoryText == lead)
-        #expect(try summary(["partialHistory": .bool(false), "coverageStart": .string("2026-12-21")]).partialHistoryText == nil)
+        #expect(try summary(["partialHistory": .bool(false), "coverageStart": .string(day)]).partialHistoryText == nil)
+    }
+
+    @Test func usageFollowsTheSelectedComputer() async throws {
+        let entries = try cases("usage")
+        let day = try #require(entries.first?.inputs["day"]?.string)
+        func summary(_ turns: Int64) -> AnnexJSON {
+            .object(["days": .integer(1), "since": .string(day), "providers": .array([]), "otherProviders": .array([]),
+                     "roles": .array([.object(["role": .string("helper"), "turns": .integer(turns),
+                        "turnsWithoutUsage": .integer(0), "turnsWithoutId": .integer(0)])]),
+                     "noLines": .bool(false), "linesRecorded": .bool(true)])
+        }
+        let firstTurns = try #require(entries[0].expected["turns"]?.integer)
+        let secondTurns = try #require(entries[1].expected["turns"]?.integer)
+        let h = try await LiveServiceHarness.start(configure: { await $0.setRead("other", summary(firstTurns)) })
+        defer { h.stop() }
+        let secondID = "fe:dc:ba:98:76:54:32:10:fe:dc:ba:98:76:54:32:10"
+        let second = await ScriptedAnnexTransport()
+        await second.setRead("other", summary(secondTurns))
+        let trusted = try TrustedAnnexHost(endpoint: AnnexEndpoint(host: "127.0.0.2", port: 8443), verifiedHostID: secondID,
+                                           verifiedCertificatePin: AnnexCertificatePin(sha256: String(repeating: "02", count: 32)))
+        await h.service.register(.init(host: trusted, alias: "Travel", transport: second))
+        defer { h.service.remove(hostID: secondID) }
+        try await h.waitUntil { h.store.hosts.first { $0.id == secondID }?.connection == .connected }
+
+        for (hostID, turns) in [(LiveServiceHarness.hostID, firstTurns), (secondID, secondTurns),
+                                (LiveServiceHarness.hostID, firstTurns)] {
+            let read = try #require(try await h.store.usageSummary(hostID: hostID, days: 1))
+            #expect(read.since == day)
+            #expect(read.roles.map { Int64($0.totals.turns) } == [turns], "One computer's totals, never a sum")
+        }
     }
 
     // MARK: Diagnostics and telemetry
@@ -287,7 +369,8 @@ struct BehaviorSpec22UpdatesDiagnosticsTelemetryTests {
             let record = try #require(snapshot.records.first)
             #expect(record.operation.rawValue == expected["operation"]?.string)
             #expect(record.measurements["durationMs"] == number(expected["durationMs"]))
-            for data in [try JSONEncoder().encode(snapshot), try AnnexOTLPJSON.encode(snapshot.records)] {
+            // The manual export a person shares, and the OTLP body a destination would receive.
+            for data in [try telemetry.exportJSON(), try AnnexOTLPJSON.encode(snapshot.records)] {
                 let exported = String(decoding: data, as: UTF8.self)
                 #expect(exported.contains(operation.rawValue))
                 #expect(!exported.contains(conversation) && !exported.contains(credential))
@@ -373,10 +456,11 @@ struct BehaviorSpec22UpdatesDiagnosticsTelemetryTests {
     }
 
     @Test func aFailedPlanLimitRefreshKeepsTheLastReading() throws {
+        let day = try #require(try cases("usage").first?.inputs["day"]?.string)
         let reading = CompanionHelperQuota(state: "known", weekly: .init(usedPercent: 40))
         func summary(_ quota: CompanionHelperQuota) throws -> CompanionUsageSummary {
             var value = try CompanionUsageSummary(json: .object([
-                "days": .integer(7), "since": .string("2026-12-21"), "roles": .array([]), "otherProviders": .array([]),
+                "days": .integer(7), "since": .string(day), "roles": .array([]), "otherProviders": .array([]),
                 "providers": .array([.object(["id": .string("p"), "name": .string("P"), "quotaKind": .string("reader")])]),
                 "noLines": .bool(false), "linesRecorded": .bool(true)]))
             value.providers[0].quota = quota

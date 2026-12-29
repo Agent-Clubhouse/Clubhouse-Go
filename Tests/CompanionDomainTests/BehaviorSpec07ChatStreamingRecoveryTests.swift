@@ -254,20 +254,22 @@ import AnnexTestSupport
         #expect(messages(definite.items).map(\.queueState) == [.failed])
     }
 
-    @Test func onlyALocalSessionEndFailureCanBeReconciledByALateDelivery() {
+    @Test func onlyALocalSessionEndFailureCanBeReconciledByALateDelivery() throws {
+        let (inputs, _) = try fixture("queueRemoval")
+        let id = try #require(BehaviorSpecFixtures.stringArray(inputs["messageIds"])?.first)
         var abandoned = CompanionChatProjector()
-        abandoned.apply(queuedSend(1, "held", "held"))
-        abandoned.apply(queueState(2, queued: ["held"]))
+        abandoned.apply(queuedSend(1, id, id))
+        abandoned.apply(queueState(2, queued: [id]))
         abandoned.apply(event(3, "session_ended", ["reason": .string("stopped")]))
         #expect(messages(abandoned.items).map(\.queueState) == [.failed])
-        abandoned.apply(queueState(4, queued: [], status: "delivered", ids: ["held"]))
+        abandoned.apply(queueState(4, queued: [], status: "delivered", ids: [id]))
         #expect(messages(abandoned.items).map(\.queueState) == [.delivered])
 
         var confirmed = CompanionChatProjector()
-        confirmed.apply(queuedSend(1, "held", "held"))
+        confirmed.apply(queuedSend(1, id, id))
         confirmed.apply(event(2, "session_ended", ["reason": .string("stopped")]))
-        confirmed.apply(queueState(3, queued: [], status: "failed", ids: ["held"]))
-        confirmed.apply(queueState(4, queued: [], status: "delivered", ids: ["held"]))
+        confirmed.apply(queueState(3, queued: [], status: "failed", ids: [id]))
+        confirmed.apply(queueState(4, queued: [], status: "delivered", ids: [id]))
         #expect(messages(confirmed.items).map(\.queueState) == [.failed])
     }
 
@@ -375,5 +377,100 @@ import AnnexTestSupport
             #expect(pending.questions == BehaviorSpecFixtures.stringArray(expected["pendingQuestionIds"]))
             #expect(pending.permissions == BehaviorSpecFixtures.stringArray(expected["pendingPermissionIds"]))
         }
+    }
+
+    // MARK: Recovery over the live service
+
+    private func liveEvent(_ session: String, _ sequence: Int64, _ type: String, _ data: [String: AnnexJSON]) -> AnnexJSON {
+        LiveServiceHarness.chatEvent(session, sequence: sequence, type: type, data: data)
+    }
+
+    private func snapshot(_ session: String, _ events: [AnnexJSON], state: String = "idle") -> AnnexJSON {
+        .object(["sessionId": .string(session), "state": .string(state), "events": .array(events),
+                 "capabilities": .object(["chat": .bool(true)])])
+    }
+
+    /// The connection drops and comes back after the missed events can no longer be replayed.
+    private func reconnectPastReplay(_ h: LiveServiceHarness) async throws {
+        await h.transport.emit(.connection(.reconnecting(attempt: 1, delaySeconds: 0.5)))
+        try await h.waitUntil { h.host?.connection == .reconnecting }
+        await h.transport.emit(.resyncRequired(.replayGap))
+        await h.transport.emit(.connection(.connected))
+    }
+
+    /// A live service and store with the conversation selected and read once.
+    private func openConversation(_ first: AnnexJSON) async throws -> LiveServiceHarness {
+        let h = try await LiveServiceHarness.start(configure: { await $0.setRead("chat", first) })
+        h.store.selection = h.target
+        await h.store.load(h.target)
+        try await h.waitUntil { h.store.conversation(for: h.target).isLoaded && !h.store.conversation(for: h.target).isLoading }
+        return h
+    }
+
+    @Test func reconnectingRefreshesTheOpenConversationAndShowsEachEntryOnce() async throws {
+        let (echo, _) = try fixture("earlyEcho")
+        let (inputs, expected) = try fixture("duplicateReply")
+        let question = try #require(echo["text"]?.string)
+        let ids = try #require(BehaviorSpecFixtures.stringArray(inputs["replyIds"]))
+        let texts = try #require(BehaviorSpecFixtures.stringArray(inputs["texts"]))
+        let asked = liveEvent("conversation", 1, "user_message",
+                              ["messageId": .string("asked"), "content": text(question)])
+        let h = try await openConversation(snapshot("conversation", [asked], state: "working"))
+        defer { h.stop() }
+        #expect(messages(h.store.conversation(for: h.target).items).map(\.text) == [question])
+
+        let replies = zip(ids, texts).enumerated().map { index, reply in
+            liveEvent("conversation", Int64(index + 2), "agent_message",
+                      ["messageId": .string(reply.0), "text": .string(reply.1)])
+        }
+        await h.transport.setRead("chat", snapshot("conversation", [asked] + replies))
+        let reads = await h.transport.chatReads.count
+        try await reconnectPastReplay(h)
+        let recovered = [question] + (try #require(BehaviorSpecFixtures.stringArray(expected["texts"])))
+        try await h.waitUntil { messages(h.store.conversation(for: h.target).items).map(\.text) == recovered }
+        #expect(await h.transport.chatReads.count == reads + 1)
+    }
+
+    @Test func aReplacementSessionDropsOldQuestionsAndTheOldOneStaysReadableInTheArchive() async throws {
+        let (pending, pendingExpected) = try fixture("pendingQuestion")
+        let (replies, _) = try fixture("duplicateReply")
+        let ids = try #require(BehaviorSpecFixtures.stringArray(replies["replyIds"]))
+        let texts = try #require(BehaviorSpecFixtures.stringArray(replies["texts"]))
+        let questionID = try #require(BehaviorSpecFixtures.stringArray(pendingExpected["pendingIds"])?.first)
+        let latest = try #require(pending["latestReply"]?.string)
+        let asked = liveEvent("old", 1, "question", ["requestId": .string(questionID), "questions": .array([
+            .object(["id": .string(questionID), "prompt": .string("Which one?"), "allowFreeText": .bool(true)])])])
+        let h = try await openConversation(snapshot("old", [asked], state: "waiting_input"))
+        defer { h.stop() }
+        #expect(pendingIDs(h.store.conversation(for: h.target).items).questions == [questionID])
+
+        await h.transport.setRead("chat", snapshot("new", [
+            liveEvent("new", 1, "agent_message", ["messageId": .string("latest"), "text": .string(latest)])]))
+        try await reconnectPastReplay(h)
+        try await h.waitUntil { h.store.conversation(for: h.target).sessionID == "new" }
+        #expect(pendingIDs(h.store.conversation(for: h.target).items).questions.isEmpty)
+        #expect(messages(h.store.conversation(for: h.target).items).map(\.text) == [latest])
+
+        await h.transport.setRead("chatSessions", .object(["sessions": .array([
+            .object(["sessionId": .string("old"), "title": .string("Earlier")])])]))
+        #expect(try await h.store.sessions(for: h.target).map(\.id) == ["old"])
+
+        // Newest page first, then the earlier one, which overlaps it by one reply.
+        func page(_ indexes: [Int], next: AnnexJSON) -> AnnexJSON {
+            .object(["sessionId": .string("old"), "nextBeforeSeq": next, "events": .array(indexes.map {
+                liveEvent("old", Int64($0 + 2), "agent_message",
+                          ["messageId": .string(ids[$0]), "text": .string(texts[$0])])
+            })])
+        }
+        let transcript = try h.store.archive(for: h.target, sessionID: "old")
+        await h.transport.setRead("chatHistory", page([1], next: .integer(3)))
+        await transcript.loadEarlier()
+        #expect(messages(transcript.items).map(\.text) == [texts[1]])
+        await h.transport.setRead("chatHistory", page([0, 1], next: .null))
+        await transcript.loadEarlier()
+        #expect(messages(transcript.items).map(\.text) == texts)
+        #expect(transcript.nextBeforeSequence == nil)
+        #expect(await h.transport.readRoutes.filter { $0.name == "chatHistory" }.map(\.sessionID) == ["old", "old"])
+        #expect(h.store.conversation(for: h.target).sessionID == "new")
     }
 }

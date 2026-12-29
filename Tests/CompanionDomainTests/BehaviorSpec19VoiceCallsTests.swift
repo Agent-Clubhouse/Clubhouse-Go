@@ -29,6 +29,12 @@ import AnnexTestSupport
     }
 }
 
+/// The availability check the test holds in flight.
+@MainActor private final class Spec19Held {
+    var holds = false
+    var continuation: CheckedContinuation<AnnexHTTPResponse, Never>?
+}
+
 private func response(_ json: AnnexJSON, status: Int = 200) -> AnnexHTTPResponse {
     .init(status: status, data: (try? JSONEncoder().encode(json)) ?? Data())
 }
@@ -92,7 +98,8 @@ private func refusal(_ code: String, status: Int) -> AnnexHTTPResponse {
 
             let probe = availability(computer)
             for phase in ["Before", "After"] {
-                let enabled = try #require(BehaviorSpecFixtures.bool(expected["enabled\(phase)"]))
+                #expect(BehaviorSpecFixtures.bool(expected["enabled\(phase)"]) != nil)
+                let enabled = BehaviorSpecFixtures.bool(expected["enabled\(phase)"]) == true
                 let reasons = try #require(BehaviorSpecFixtures.stringArray(expected["reasons\(phase)"]))
                 computer.reply = { _ in self.catalog(enabled: enabled, reasons: reasons) }
                 await probe.refresh(hostID: computer.hostID, enabledLocally: true, force: true)?.value
@@ -108,22 +115,21 @@ private func refusal(_ code: String, status: Int) -> AnnexHTTPResponse {
         for (_, expected) in try cases("pairing") {
             let computer = Spec19Computer()
             let oldRefusal = try #require(expected["oldRefusal"]?.string)
-            var held: CheckedContinuation<AnnexHTTPResponse, Never>?
-            var holds = false
+            let check = Spec19Held()
             let probe = availability(computer) { _ in
-                if holds { return await withCheckedContinuation { held = $0 } }
+                if check.holds { return await withCheckedContinuation { check.continuation = $0 } }
                 return self.catalog(enabled: true, reasons: [])
             }
             await probe.refresh(hostID: computer.hostID, enabledLocally: true)?.value
             #expect(probe.showsCall(hostID: computer.hostID, enabledLocally: true))
-            holds = true
+            check.holds = true
             let waiting = probe.refresh(hostID: computer.hostID, enabledLocally: true, force: true)
-            try await waitUntil("the old check to be in flight") { held != nil }
+            try await waitUntil("the old check to be in flight") { check.continuation != nil }
 
             computer.repair()
             probe.pairingChanged(hostID: computer.hostID)
             #expect(!probe.showsCall(hostID: computer.hostID, enabledLocally: true))
-            held?.resume(returning: catalog(enabled: true, reasons: []))
+            check.continuation?.resume(returning: catalog(enabled: true, reasons: []))
             await waiting?.value
             #expect(!probe.showsCall(hostID: computer.hostID, enabledLocally: true))
             // What the retired pairing is told by the computer.
@@ -131,7 +137,7 @@ private func refusal(_ code: String, status: Int) -> AnnexHTTPResponse {
                                                     disclosureVersion: CompanionVoiceController.disclosureVersion)
                     == .hidden([.notPaired]))
 
-            holds = false
+            check.holds = false
             await probe.refresh(hostID: computer.hostID, enabledLocally: true, force: true)?.value
             #expect(probe.showsCall(hostID: computer.hostID, enabledLocally: true)
                     == BehaviorSpecFixtures.bool(expected["currentEnabled"]))
@@ -165,12 +171,15 @@ private func refusal(_ code: String, status: Int) -> AnnexHTTPResponse {
         }
     }
 
-    @Test func decliningTheMicrophoneConnectsNothing() async {
-        let call = Call()
-        call.audio.microphoneAllowed = false
-        await call.start()
-        #expect(call.controller.phase == .failed(.microphoneDenied))
-        #expect(call.broker.starts.isEmpty && !call.audio.active)
+    @Test func decliningTheMicrophoneConnectsNothing() async throws {
+        for (_, expected) in try cases("disclosure") {
+            let call = Call()
+            call.audio.microphoneAllowed = false
+            await call.start()
+            #expect(call.controller.phase == .failed(.microphoneDenied))
+            #expect(Int64(call.broker.starts.count) == expected["startsBeforeAcceptance"]?.integer)
+            #expect(!call.audio.active)
+        }
     }
 
     @Test func losingPairedCallPermissionEndsTheCallAndRefusesTheNext() async throws {
@@ -199,17 +208,65 @@ private func refusal(_ code: String, status: Int) -> AnnexHTTPResponse {
     }
 
     @Test func hangingUpEndsTheComputersCallAndTheNextCallStartsClean() async throws {
-        let call = Call()
-        await call.start()
-        let first = try #require(call.controller.sessionID)
-        call.controller.handle(.transcript(speaker: .voice, text: "Reviews are complete.", itemID: "1", isFinal: true,
-                                           sessionID: first), hostID: "host-19")
-        #expect(!call.controller.lines.isEmpty)
-        call.controller.end()
-        try await waitUntil("the hang-up to reach the computer") { call.broker.hangUps == [first] }
-        #expect(call.controller.phase == .idle && !call.audio.active)
-        await call.start()
-        #expect(call.controller.sessionID != first && call.controller.lines.isEmpty)
+        for (inputs, _) in try cases("records") {
+            let spoken = try #require(BehaviorSpecFixtures.array(inputs["turns"])?.last?["text"]?.string)
+            let call = Call()
+            await call.start()
+            let first = try #require(call.controller.sessionID)
+            call.controller.handle(.transcript(speaker: .voice, text: spoken, itemID: "1", isFinal: true,
+                                               sessionID: first), hostID: "host-19")
+            #expect(call.controller.lines.map(\.text) == [spoken])
+            call.controller.end()
+            try await waitUntil("the hang-up to reach the computer") { call.broker.hangUps == [first] }
+            #expect(call.controller.phase == .idle && !call.audio.active)
+            await call.start()
+            #expect(call.controller.sessionID != first && call.controller.lines.isEmpty)
+        }
+    }
+
+    /// The computer ends the call over the live connection; the same Dispatcher then takes a typed message.
+    @Test func aHostEndedCallLeavesAnOutcomeAndTheDispatcherChatTakesAMessage() async throws {
+        for (_, expected) in try cases("revocation") {
+            let reason = try #require(expected["endReason"]?.string)
+            let message = try #require(try cases("records").first?.inputs["summary"]?.string)
+            func dispatcher(voiceCallActive: Bool) -> AnnexJSON {
+                .object(["enabled": .bool(true), "projectId": .string("__dispatcher__"),
+                         "voiceCallActive": .bool(voiceCallActive), "agent": .object([
+                            "id": .string("dispatcher"), "name": .string("Dispatcher"), "kind": .string("durable"),
+                            "projectId": .string("__dispatcher__"), "status": .string("idle"), "isDispatcher": .bool(true)])])
+            }
+            let h = try await LiveServiceHarness.start(configure: {
+                await $0.setFeature("dispatcher", .object(["version": .integer(1), "enabled": .bool(true),
+                    "projectId": .string("__dispatcher__"), "snapshotField": .string("dispatcher"),
+                    "event": .string("dispatcher:changed")]))
+            })
+            defer { h.stop() }
+            await h.transport.emit(h.snapshotEvent(["dispatcher": dispatcher(voiceCallActive: true)]))
+            try await h.waitUntil { h.host?.dispatcherAgent != nil && h.host?.dispatcher?.voiceCallActive == true }
+            let target = try #require(h.host?.dispatcherAgent?.id)
+            await h.transport.setRead("chat", LiveServiceHarness.chatSnapshot(session: "dispatcher-chat"))
+            await h.store.load(target)
+            #expect(h.store.isDispatcherVoiceLocked(target) && !h.store.canSend(target))
+
+            let call = Call()
+            // The app root's wiring from the live service to the call.
+            h.service.onVoiceEvent = { call.controller.handle($1, hostID: $0) }
+            await call.controller.start(hostID: LiveServiceHarness.hostID, hostName: "Studio", targetName: "Dispatcher")
+            let session = try #require(call.controller.sessionID)
+            await h.transport.emit(.message(.init(type: "voice.ended", payload: .object([
+                "sessionId": .string(session), "reason": .string(reason)]))))
+            try await h.waitUntil { call.controller.phase == .ended(.revoked) }
+            #expect(!call.audio.active)
+            call.controller.dismiss()
+            #expect(!call.controller.isPresented && call.controller.lines.isEmpty)
+
+            await h.transport.emit(.message(.init(type: "dispatcher:changed", payload: dispatcher(voiceCallActive: false))))
+            try await h.waitUntil { h.store.canSend(target) }
+            h.store.drafts[target] = message
+            await h.store.sendDraft(to: target)
+            #expect(await h.transport.executed.map(\.kind)
+                    == [.send(agentID: "dispatcher", sessionID: "dispatcher-chat", text: message, attachmentIDs: [])])
+        }
     }
 
     /// One ended call on a real pairing, returning what its records are read with.
@@ -277,11 +334,14 @@ private func refusal(_ code: String, status: Int) -> AnnexHTTPResponse {
     }
 
     @Test func aReplyArrivingAfterRePairingIsDiscarded() async throws {
+        let entry = try #require(try cases("records").first)
+        let summary = try #require(entry.inputs["summary"]?.string)
+        let status = try #require(entry.expected["summaryStatus"]?.string)
         let computer = Spec19Computer()
         let (broker, _) = try await endedCall(computer)
         computer.reply = { _ in
             computer.repair()
-            return response(.object(["status": .string("written"), "summary": .string("Old pairing text")]))
+            return response(.object(["status": .string(status), "summary": .string(summary)]))
         }
         await #expect(throws: CompanionVoiceFailure.sessionGone) {
             try await computer.source(broker).summary(hostID: computer.hostID, sessionID: "call-19")
@@ -289,11 +349,14 @@ private func refusal(_ code: String, status: Int) -> AnnexHTTPResponse {
     }
 
     @Test func aPendingSummaryShowsNoTextUntilTheReadyEvent() async throws {
+        let entry = try #require(try cases("records").first)
+        let summary = try #require(entry.inputs["summary"]?.string)
+        let ready = try #require(entry.expected["summaryStatus"]?.string)
         let computer = Spec19Computer()
         let (broker, record) = try await endedCall(computer)
         var written = false
         computer.reply = { _ in
-            response(.object(["status": .string(written ? "written" : "pending"), "summary": .string("Release covered")]))
+            response(.object(["status": .string(written ? ready : "pending"), "summary": .string(summary)]))
         }
         let clock = AnnexManualClock()
         let afterCall = CompanionVoiceAfterCall(source: computer.source(broker), clock: clock.clock)
@@ -306,17 +369,20 @@ private func refusal(_ code: String, status: Int) -> AnnexHTTPResponse {
                                                           payload: .object(["sessionId": .string("call-19")])))
         guard case .summaryReady(let session, _) = event else { Issue.record("Expected summary_ready"); return }
         afterCall.summaryReady(hostID: computer.hostID, sessionID: session)
-        try await waitUntil("the written summary") { afterCall.card?.summary == .written("Release covered") }
+        try await waitUntil("the written summary") { afterCall.card?.summary == .written(summary) }
     }
 
     @Test func anExpiredTranscriptCursorRereadsFromTheStartOnce() async throws {
+        let inputs = try #require(try cases("records").first).inputs
+        let first = try #require(BehaviorSpecFixtures.array(inputs["turns"])?.first)
+        let spoken = try turns(.array([first]))
+        let text = try #require(first["text"]?.string)
         let computer = Spec19Computer()
         let (broker, record) = try await endedCall(computer)
         computer.reply = { route in
             switch route {
             case .transcript(_, "stale"): refusal("cursor_expired", status: 410)
-            case .transcript: response(.object(["turns": .array([.object(["speaker": .string("person"), "text": .string("Hello")])]),
-                                                "nextCursor": .string("stale")]))
+            case .transcript: response(.object(["turns": spoken, "nextCursor": .string("stale")]))
             default: response(.object(["status": .string("unavailable")]))
             }
         }
@@ -329,6 +395,6 @@ private func refusal(_ code: String, status: Int) -> AnnexHTTPResponse {
         #expect(Array(computer.routes.dropFirst(before)) == [.transcript(sessionID: "call-19", cursor: "stale"),
                                                              .transcript(sessionID: "call-19", cursor: nil)])
         guard case .loaded(let turns, _) = afterCall.transcript else { Issue.record("Expected a transcript"); return }
-        #expect(turns.map(\.text) == ["Hello"])
+        #expect(turns.map(\.text) == [text])
     }
 }

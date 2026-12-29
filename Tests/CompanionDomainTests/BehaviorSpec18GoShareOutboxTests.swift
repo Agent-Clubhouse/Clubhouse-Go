@@ -17,6 +17,7 @@ private typealias Route = CompanionShareTarget.Route
     var commands: [AnnexCommand] = []
     var recoveries: [Bool] = []
     var routes: [Route] = []
+    var uploads: [Data] = []
     /// What the computer's chat received: one entry per distinct command id.
     var messages: [String: String] = [:]
 
@@ -30,7 +31,10 @@ private typealias Route = CompanionShareTarget.Route
     }
     func wake(_ route: Route) async throws {}
     func upload(_ attachment: CompanionShareAttachment, data: Data, image: Bool,
-                to route: Route, epoch: String) async throws -> String { "report-upload-1" }
+                to route: Route, epoch: String) async throws -> String {
+        uploads.append(data)
+        return "report-upload-1"
+    }
     func execute(_ command: AnnexCommand, to route: Route, recovering: Bool) async throws -> AnnexCommandReceipt {
         commands.append(command)
         recoveries.append(recovering)
@@ -46,6 +50,27 @@ private typealias Route = CompanionShareTarget.Route
         let json = #"{"version":1,"commandId":"\#(command.commandID)","epoch":"\#(command.epoch)","status":"\#(receiptStatus)"}"#
         return try JSONDecoder().decode(AnnexCommandReceipt.self, from: Data(json.utf8))
     }
+}
+
+/// The scripted wire with the capability and receipt-recovery calls the live share adapter makes.
+private actor Spec18Wire: AnnexTransporting {
+    let wire: ScriptedAnnexTransport
+    init(_ wire: ScriptedAnnexTransport) { self.wire = wire }
+    func connect() async throws { try await wire.connect() }
+    func disconnect() async { await wire.disconnect() }
+    func events() async -> AsyncThrowingStream<AnnexTransportEvent, Error> { await wire.events() }
+    func read(_ route: AnnexReadRoute) async throws -> AnnexJSON { try await wire.read(route) }
+    func negotiatedCapabilities() async -> AnnexCapabilities? {
+        try? await wire.read(.capabilities).decode(AnnexCapabilities.self)
+    }
+    func execute(_ command: AnnexCommand) async throws -> AnnexCommandReceipt { try await wire.execute(command) }
+    func recoverCommandReceipt(_ command: AnnexCommand) async throws -> AnnexCommandReceipt {
+        try await wire.recoverCommandReceipt(command)
+    }
+}
+
+private extension AnnexTransportRegistry {
+    func installSpec18(_ registration: Registration) { registrations[registration.host.hostID] = registration }
 }
 
 /// Wave 2 binding for Domain 18 (`go-share-extension-intake.feature`, `go-share-offline-outbox.feature`), Go-only,
@@ -210,11 +235,12 @@ private typealias Route = CompanionShareTarget.Route
         #expect(try await queuedCount() == (try integer(spec["expectedQueueCount"])))
     }
 
-    @Test func sharedHTMLBecomesPlainTextWithoutCommentsOrScripts() {
-        let html = "<head><title>Hidden</title></head><p>Field <!-- private > note -->notes</p>"
-            + "<script>let secret = 1</script><style>p{}</style><p>Please &amp; review</p><!-- never closed > hidden"
-        let text = CompanionShareHTMLSnippet.plainText(from: html)
-        #expect(text == "Field notes\nPlease & review\n")
+    @Test func sharedHTMLBecomesPlainTextWithoutCommentsOrScripts() throws {
+        let spec = try scenario("intake", "offlineLink")
+        let note = try string(spec["note"]), link = try string(spec["link"])
+        let html = "<head><title>Hidden</title></head><p>\(note)<!-- private > note --></p>"
+            + "<script>let secret = 1</script><style>p{}</style><p>\(link)</p><!-- never closed > hidden"
+        #expect(CompanionShareHTMLSnippet.plainText(from: html) == "\(note)\n\(link)\n")
     }
 
     // MARK: Outbox
@@ -237,6 +263,14 @@ private typealias Route = CompanionShareTarget.Route
 
         try await flusher.flush(online: [studio.id])
         #expect(desktop.commands.count == 1 && desktop.routes == [studio.id])
+        let size = try integer(spec["attachment"]?["bytes"])
+        #expect(desktop.uploads == [Data(repeating: 7, count: size)])
+        let uploadIDs = try #require(BehaviorSpecFixtures.stringArray(
+            try scenario("outbox", "lostReply")["attempt"]?["attachmentIds"]))
+        guard case .send(_, _, _, _, let attached) = desktop.commands.first?.kind else {
+            Issue.record("Expected a send"); return
+        }
+        #expect(attached == uploadIDs)
         #expect(try await queuedCount() == (try integer(spec["expectedQueueCountAfterReceipt"])))
     }
 
@@ -272,6 +306,58 @@ private typealias Route = CompanionShareTarget.Route
         #expect(desktop.commands.count == 2 && desktop.commands[0] == desktop.commands[1])
         #expect(desktop.recoveries == [false, true])
         #expect(desktop.messages.count == (try integer(spec["expectedMessages"])))
+        #expect(try await queuedCount() == 0)
+    }
+
+    /// The same scenario through the app's delivery adapter: after the chat changes, recovery only asks for the
+    /// receipt and posts nothing.
+    @Test func recoveryAfterTheChatChangedReadsTheReceiptWithoutPostingAgain() async throws {
+        defer { cleanup() }
+        let spec = try scenario("outbox", "lostReply")
+        let attempt = try #require(spec["attempt"])
+        let session = try string(attempt["session"])
+        let wire = await ScriptedAnnexTransport()
+        await wire.setEpoch(try string(attempt["epoch"]))
+        await wire.setFeature("dispatcher", .object(["version": .integer(1), "enabled": .bool(true)]))
+        await wire.setCapability("idempotency", .object(["scope": .string("peer-and-epoch"), "maxEntries": .integer(256),
+            "ttlMs": .integer(Int64(try integer(attempt["expiresAtMs"]) - integer(attempt["startedAtMs"])))]))
+        let service = CompanionLiveService(iconStore: CompanionIconStore(directory: root.appendingPathComponent("icons")))
+        let store = CompanionStore(service: service)
+        let harness = LiveServiceHarness(transport: wire, service: service, store: store)
+        let registry = AnnexTransportRegistry()
+        let registration = AnnexTransportRegistry.Registration(host: try LiveServiceHarness.trustedHost(),
+                                                               alias: "Studio", transport: Spec18Wire(wire))
+        store.start()
+        defer { harness.stop() }
+        await service.register(registration)
+        await registry.installSpec18(registration)
+        try await harness.waitUntil { harness.host?.connection == .connected }
+        await wire.emit(harness.snapshotEvent(["dispatcher": .object([
+            "enabled": .bool(true), "projectId": .string("__dispatcher__"), "agent": .object([
+                "id": .string("shared-agent"), "name": .string("Dispatcher"), "projectId": .string("__dispatcher__"),
+                "kind": .string("durable"), "status": .string("idle"), "isDispatcher": .bool(true)])])]))
+        try await harness.waitUntil { !store.shareCatalog.ready.isEmpty }
+        let destination = try #require(store.shareCatalog.targets.first)
+        let dispatcher = try #require(harness.host?.dispatcherAgent?.id)
+        await wire.setRead("chat", LiveServiceHarness.chatSnapshot(session: session))
+        try await disk.publish([destination], paired: [destination.id.hostID], resolved: [], preferred: nil)
+        let item = try await disk.enqueue(.init(text: try string(spec["text"])), note: "", to: destination)
+
+        let start = try date(attempt["startedAtMs"]), reconnect = try date(spec["reconnectAtMs"])
+        let live = CompanionLiveShareDelivery(service: service, registry: registry, store: store)
+        await wire.enqueue(.thrown(.commandOutcomeUnknown(commandID: item.id.uuidString)))
+        try await CompanionShareOutboxFlusher(store: disk, delivery: live, now: { start }).flush(online: [destination.id])
+        let original = await wire.executed
+        #expect(original.map(\.type) == ["chat.send"])
+        #expect(try await queuedCount() == 1)
+
+        await wire.setRead("chat", LiveServiceHarness.chatSnapshot(session: "a-newer-chat"))
+        await store.load(dispatcher, force: true)
+        #expect(store.conversation(for: dispatcher).sessionID == "a-newer-chat")
+        await wire.enqueueRecovery(.completed())
+        try await CompanionShareOutboxFlusher(store: disk, delivery: live, now: { reconnect }).flush(online: [destination.id])
+        #expect(await wire.recovered == original)
+        #expect(await wire.executed == original, "No second post into any chat")
         #expect(try await queuedCount() == 0)
     }
 
