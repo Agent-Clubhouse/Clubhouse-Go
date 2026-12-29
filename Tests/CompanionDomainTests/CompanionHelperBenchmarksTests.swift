@@ -86,25 +86,72 @@ import Testing
     @Test func matchesExactAliasAndResolvedModels() throws {
         let data = try dataset()
         func kind(_ match: CompanionBenchmarkMatch) -> CompanionBenchmarkMatch.Kind? { if case .matched(let kind, _) = match { kind } else { nil } }
-        let exact = data.match(provider: "codex-cli", model: "gpt-6.1-sol", effort: "high")
+        let exact = data.match(provider: "codex-cli", model: .init("gpt-6.1-sol"), effort: "high")
         #expect(kind(exact) == .exact && exact.entry?.scorePct == 35.1)
-        #expect(kind(data.match(provider: "claude-code", model: "claude-opus-5-6", effort: "low")) == .alias)
-        let resolved = data.match(provider: "claude-code", model: "opus", resolvedID: "claude-opus-5-6[1m]", effort: "low")
+        #expect(kind(data.match(provider: "claude-code", model: .init("claude-opus-5-6"), effort: "low")) == .alias)
+        let resolved = data.match(provider: "claude-code", model: .init("opus", resolvedID: "claude-opus-5-6[1m]"), effort: "low")
         #expect(kind(resolved) == .alias && resolved.entry?.scorePct == 56.2)
-        #expect(data.match(provider: "antigravity-cli", model: "gemini-4-neon-high", effort: nil).entry?.scorePct == 46.2)
-        let swe = try dataset("swe-bench-verified-mini").match(provider: "codex-cli", model: "gpt-5.2", effort: nil)
+        #expect(data.match(provider: "antigravity-cli", model: .init("gemini-4-neon-high"), effort: nil).entry?.scorePct == 46.2)
+        let swe = try dataset("swe-bench-verified-mini").match(provider: "codex-cli", model: .init("gpt-5.2"), effort: nil)
         #expect(kind(swe) == .effortDefault && swe.entry?.effort == "high")
+        var duplicate = try dataset("swe-bench-verified-mini")
+        duplicate.entries.append(try #require(swe.entry))
+        #expect(duplicate.match(provider: "codex-cli", model: .init("gpt-5.2"), effort: nil) == .unbenchmarked(.ambiguous))
     }
 
     @Test func neverGuessesAMatch() throws {
         let data = try dataset()
-        #expect(data.match(provider: "claude-code", model: "opus", effort: "high") == .unbenchmarked(.ambiguous))
-        #expect(data.match(provider: "claude-code", model: "haiku", effort: "high") == .unbenchmarked(.modelNotInBenchmark))
-        #expect(data.match(provider: "claude-code", model: "claude-opus-5.7", effort: "high") == .unbenchmarked(.modelNotInBenchmark))
-        #expect(data.match(provider: "codex-cli", model: "gpt-6.1-sol", effort: nil) == .unbenchmarked(.effortNotBenchmarked))
-        #expect(data.match(provider: "copilot-cli", model: "claude-opus-5.6", effort: "high") == .unbenchmarked(.modelNotInBenchmark))
-        #expect(data.match(provider: "future-cli", model: "gpt-6.1-sol", effort: "high") == .unbenchmarked(.unknownProvider))
+        #expect(data.match(provider: "claude-code", model: .init("opus"), effort: "high") == .unbenchmarked(.ambiguous))
+        #expect(data.match(provider: "claude-code", model: .init("haiku"), effort: "high") == .unbenchmarked(.modelNotInBenchmark))
+        #expect(data.match(provider: "claude-code", model: .init("claude-opus-5.7"), effort: "high") == .unbenchmarked(.modelNotInBenchmark))
+        #expect(data.match(provider: "codex-cli", model: .init("gpt-6.1-sol"), effort: nil) == .unbenchmarked(.effortNotBenchmarked))
+        #expect(data.match(provider: "copilot-cli", model: .init("claude-opus-5.6"), effort: "high") == .unbenchmarked(.modelNotInBenchmark))
+        #expect(data.match(provider: "future-cli", model: .init("gpt-6.1-sol"), effort: "high") == .unbenchmarked(.unknownProvider))
         #expect(data.match(provider: "codex-cli", model: nil, effort: nil) == .unbenchmarked(.noEffectiveModel))
+    }
+
+    @Test func sharedPatternsKeepProviderModelAndEffortFailuresDistinct() throws {
+        var data = try dataset()
+        let row = try #require(data.entries.first { $0.canonicalModelID == "claude-opus-5.6" && $0.effort == "high" })
+        data.entries = [row, row]
+        let patterns = CompanionModelIdentity.Patterns()
+        let opus = CompanionBenchmarkDataset.Selection("claude-opus-5.6", using: patterns)
+        let alias = CompanionBenchmarkDataset.Selection("opus-high", resolvedID: "claude-opus-5-6[1m]", using: patterns)
+        #expect(data.match(provider: "claude-code", model: alias, effort: "high") == .unbenchmarked(.ambiguous))
+        #expect(data.match(provider: "claude-code", model: opus, effort: "low") == .unbenchmarked(.effortNotBenchmarked))
+        #expect(data.match(provider: "codex-cli", model: opus, effort: "high") == .unbenchmarked(.modelNotInBenchmark))
+        data.entries.removeLast()
+        #expect(data.match(provider: "claude-code", model: alias, effort: nil) == .matched(.alias, row))
+        let live = CompanionBenchmarkDataset.Selection("opus-low", resolvedID: "claude-opus-5-6-high", using: patterns)
+        #expect(data.match(provider: "claude-code", model: live, effort: nil) == .matched(.alias, row))
+        #expect(data.match(provider: "claude-code", model: live, effort: "low") == .unbenchmarked(.effortNotBenchmarked))
+    }
+
+    @Test func unknownProvidersKeepPresetLabelsWithoutPlottingTheirOffers() throws {
+        var provider = claude(["easy": cell("opus", "low"), "medium": cell("opus-high", nil),
+                               "hard": cell("?", nil)], models: offered)
+        provider.resolvedModelIDs["opus-high"] = "bad id"
+        provider.resolvedModelIDs["?"] = "bad id"
+        let data = try dataset()
+        let view = CompanionHelperParetoView(routing: routing(["future-cli": provider]), dataset: data)
+        #expect(view.presets.map(\.effort) == [nil, "low", "high", nil, nil])
+        #expect(view.presets.allSatisfy { $0.match == .unbenchmarked(.unknownProvider) })
+        #expect(view.marks.isEmpty && view.regressions.isEmpty && view.frontiers.isEmpty)
+        let invalid = CompanionBenchmarkDataset.Selection("?", resolvedID: "bad id")
+        #expect(data.match(provider: "claude-code", model: invalid, effort: nil) == .unbenchmarked(.noEffectiveModel))
+    }
+
+    @Test func offeredEffortsKeepFirstAppearanceAfterPresets() throws {
+        let models: [Routing.Model] = [
+            .init(id: "opus", label: "Opus", efforts: ["max", "high", "max", "missing", "low"]),
+            .init(id: "claude-opus-5.6-medium", label: "Opus medium", efforts: [])
+        ]
+        var provider = claude(["hard": cell("opus-low", nil)], models: models)
+        provider.resolvedModelIDs["opus-low"] = "claude-opus-5-6-high"
+        let view = try CompanionHelperParetoView(routing: routing(["claude-code": provider]), dataset: dataset())
+        #expect(view.presets.first { $0.level == .hard }?.effort == "high")
+        #expect(view.marks.map(\.entry.effort) == ["high", "max", "low", "medium"])
+        #expect(view.marks.map(\.levels) == [[.hard], [], [], []])
     }
 
     // MARK: Pareto analysis

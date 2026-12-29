@@ -98,7 +98,8 @@ nonisolated struct CompanionBenchmarkEntry: Decodable, Identifiable, Sendable, E
         costBasis = try values.decode(CostBasis.self, forKey: .costBasis)
         sourceURL = try values.decode(String.self, forKey: .sourceURL)
         notes = try values.decode(String.self, forKey: .notes)
-        modelBases = Set(([canonicalModelID] + aliases).compactMap { CompanionModelIdentity($0)?.modelBase })
+        let patterns = CompanionModelIdentity.Patterns()
+        modelBases = Set(([canonicalModelID] + aliases).compactMap { CompanionModelIdentity($0, using: patterns)?.modelBase })
     }
 
     /// Scores from different harnesses, or costs worked out differently, are never ranked against each other.
@@ -120,21 +121,30 @@ nonisolated struct CompanionModelIdentity: Sendable, Equatable {
 
     private static let claudeFamilies: Set<String> = ["opus", "sonnet", "haiku", "fable"]
 
-    init?(_ modelID: String) {
+    // One set of regexes per synchronous batch. No global Regex state.
+    struct Patterns {
+        let contextSize = #/\[[0-9]+[km]\]$/#
+        let spelling = #/[a-z][a-z0-9]*(?:[-.][a-z0-9]+)*/#
+        let effort = #/-(low|medium|high|xhigh|max|minimal|fast)$/#
+        let claudeFamily = #/claude-(?:opus|sonnet|haiku|fable)(?=-|$)/#
+        let version = #/([0-9]+(?:[-.][0-9]+)*)(?:-(.+))?/#
+    }
+
+    init?(_ modelID: String, using patterns: Patterns = Patterns()) {
         var id = modelID.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
-        id = id.replacing(#/\[[0-9]+[km]\]$/#, with: "").replacingOccurrences(of: "_", with: "-")
-        guard id.wholeMatch(of: #/[a-z][a-z0-9]*(?:[-.][a-z0-9]+)*/#) != nil else { return nil }
-        if let suffix = id.firstMatch(of: #/-(low|medium|high|xhigh|max|minimal|fast)$/#) {
+        id = id.replacing(patterns.contextSize, with: "").replacingOccurrences(of: "_", with: "-")
+        guard id.wholeMatch(of: patterns.spelling) != nil else { return nil }
+        if let suffix = id.firstMatch(of: patterns.effort) {
             embeddedEffort = String(suffix.1)
             id = String(id[..<suffix.range.lowerBound])
         }
-        if let claude = id.prefixMatch(of: #/claude-(?:opus|sonnet|haiku|fable)(?=-|$)/#) {
+        if let claude = id.prefixMatch(of: patterns.claudeFamily) {
             family = String(claude.0)
         } else {
             family = String(id.prefix { $0 != "-" && $0 != "." })
         }
         let remainder = String(id.dropFirst(family.count + 1))
-        if let numeric = remainder.wholeMatch(of: #/([0-9]+(?:[-.][0-9]+)*)(?:-(.+))?/#) {
+        if let numeric = remainder.wholeMatch(of: patterns.version) {
             version = String(numeric.1).replacingOccurrences(of: "-", with: ".")
             qualifier = numeric.2.map(String.init)
         } else {
@@ -145,11 +155,12 @@ nonisolated struct CompanionModelIdentity: Sendable, Equatable {
 }
 
 nonisolated extension CompanionBenchmarkCatalog {
-    private static let providers: Set<String> = ["claude-code", "codex-cli", "copilot-cli", "antigravity-cli"]
+    fileprivate static let providers: Set<String> = ["claude-code", "codex-cli", "copilot-cli", "antigravity-cli"]
 
     /// The desktop's catalog rules that decoding can't enforce. Empty means the catalog is usable.
     func validationErrors() -> [String] {
         var errors: [String] = []
+        let patterns = CompanionModelIdentity.Patterns()
         func check(_ valid: Bool, _ message: @autoclosure () -> String) { if !valid { errors.append(message()) } }
         func hasText(_ value: String) -> Bool { !value.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }
         func isDate(_ value: String) -> Bool { value.wholeMatch(of: #/[0-9]{4}-(?:0[1-9]|1[0-2])-(?:0[1-9]|[12][0-9]|3[01])/#) != nil }
@@ -186,15 +197,15 @@ nonisolated extension CompanionBenchmarkCatalog {
                 check(inRange(entry.scorePct, max: 100), "\(at) has a score outside 0 to 100")
                 check(inRange(entry.uncertaintyPct) && inRange(entry.costUSDPerTask), "\(at) has a negative or infinite value")
                 check((entry.costUSDPerTask == nil) == (entry.costBasis == .unavailable), "\(at).costBasis must agree with its cost")
-                guard let canonical = CompanionModelIdentity(entry.canonicalModelID), canonical.embeddedEffort == nil, !canonical.isBareClaudeAlias,
-                      canonical.family == entry.modelFamily,
+                guard let canonical = CompanionModelIdentity(entry.canonicalModelID, using: patterns),
+                      canonical.embeddedEffort == nil, !canonical.isBareClaudeAlias, canonical.family == entry.modelFamily,
                       [canonical.version, canonical.qualifier].compactMap({ $0 }).joined(separator: "-") == entry.modelVersion else {
                     errors.append("\(at).canonicalModelId must agree with its family and version")
                     continue
                 }
                 check(seen.insert([entry.provider, canonical.modelBase, entry.effort, entry.harness].joined(separator: "|")).inserted, "\(at) is a duplicate")
                 check(entry.aliases.allSatisfy { alias in
-                    guard let identity = CompanionModelIdentity(alias), !identity.isBareClaudeAlias else { return false }
+                    guard let identity = CompanionModelIdentity(alias, using: patterns), !identity.isBareClaudeAlias else { return false }
                     return identity.embeddedEffort.map { $0 == entry.effort } ?? true
                 }, "\(at) has an invalid alias")
                 for base in entry.modelBases {
@@ -240,25 +251,48 @@ nonisolated enum CompanionBenchmarkMatch: Sendable, Equatable {
 }
 
 nonisolated extension CompanionBenchmarkDataset {
-    /// `resolvedID` is the identity the CLI reported for `model`; it wins over the selectable name.
-    func match(provider: String, model: String?, resolvedID: String? = nil, effort: String?) -> CompanionBenchmarkMatch {
-        guard ["claude-code", "codex-cli", "copilot-cli", "antigravity-cli"].contains(provider) else { return .unbenchmarked(.unknownProvider) }
-        let live = resolvedID.flatMap { CompanionModelIdentity($0) }
-        let selected = model.flatMap { CompanionModelIdentity($0) }
-        guard let identity = live ?? selected else { return .unbenchmarked(.noEffectiveModel) }
-        let effort = effort ?? identity.embeddedEffort ?? selected?.embeddedEffort
-        let candidates = entries.filter { $0.provider == provider }
+    /// Parse a model once for all its offered efforts. The ID reported by the CLI
+    /// wins over the selectable name. Either can supply a missing effort.
+    struct Selection {
+        let name: String
+        let identity: CompanionModelIdentity
+        let embeddedEffort: String?
+
+        init?(_ model: String?, resolvedID: String? = nil, using patterns: CompanionModelIdentity.Patterns = .init()) {
+            let selected = model.flatMap { CompanionModelIdentity($0, using: patterns) }
+            if let resolvedID, let live = CompanionModelIdentity(resolvedID, using: patterns) {
+                name = resolvedID
+                identity = live
+            } else if let model, let selected {
+                name = model
+                identity = selected
+            } else {
+                return nil
+            }
+            embeddedEffort = identity.embeddedEffort ?? selected?.embeddedEffort
+        }
+    }
+
+    func match(provider: String, model: Selection?, effort: String?) -> CompanionBenchmarkMatch {
+        guard CompanionBenchmarkCatalog.providers.contains(provider) else { return .unbenchmarked(.unknownProvider) }
+        guard let model else { return .unbenchmarked(.noEffectiveModel) }
+        let identity = model.identity
+        let effort = effort ?? model.embeddedEffort
         if identity.isBareClaudeAlias {
-            let versions = Set(candidates.filter { $0.modelFamily == identity.claudeFamily }.map(\.modelVersion))
+            let family = identity.claudeFamily
+            let versions = Set(entries.lazy.filter { $0.provider == provider && $0.modelFamily == family }.map(\.modelVersion))
             return .unbenchmarked(versions.count > 1 ? .ambiguous : .modelNotInBenchmark)
         }
-        let models = candidates.filter { $0.modelBases.contains(identity.modelBase) }
-        guard !models.isEmpty else { return .unbenchmarked(.modelNotInBenchmark) }
-        let matches = models.filter { effort == nil ? $0.isDefaultEffort : $0.effort == effort }
-        guard let entry = matches.first else { return .unbenchmarked(.effortNotBenchmarked) }
-        guard matches.count == 1 else { return .unbenchmarked(.ambiguous) }
-        let name = live == nil ? model : resolvedID
-        return .matched(effort == nil ? .effortDefault : name == entry.canonicalModelID ? .exact : .alias, entry)
+        var hasModel = false
+        var match: CompanionBenchmarkEntry?
+        for entry in entries where entry.provider == provider && entry.modelBases.contains(identity.modelBase) {
+            hasModel = true
+            guard effort == nil ? entry.isDefaultEffort : entry.effort == effort else { continue }
+            guard match == nil else { return .unbenchmarked(.ambiguous) }
+            match = entry
+        }
+        guard let entry = match else { return .unbenchmarked(hasModel ? .effortNotBenchmarked : .modelNotInBenchmark) }
+        return .matched(effort == nil ? .effortDefault : model.name == entry.canonicalModelID ? .exact : .alias, entry)
     }
 }
 
@@ -315,21 +349,22 @@ nonisolated struct CompanionHelperParetoView: Sendable, Equatable {
         var presets: [Preset] = []
         var marks: [Mark] = []
         var regressions: [Regression] = []
+        lazy var patterns = CompanionModelIdentity.Patterns()
         for (id, provider) in Self.providers(in: routing) where !hiddenProviders.contains(id) {
+            let supported = CompanionBenchmarkCatalog.providers.contains(id)
+            func selection(_ name: String) -> CompanionBenchmarkDataset.Selection? {
+                .init(name, resolvedID: provider.resolvedModelIDs[name], using: patterns)
+            }
             let own = CompanionHelperLevel.allCases.map { level in
                 let choice = provider.cells[level.rawValue]?.effective
-                let resolved = choice.flatMap { provider.resolvedModelIDs[$0.model] }
-                let effort = choice?.effort ?? resolved.flatMap { CompanionModelIdentity($0)?.embeddedEffort }
-                    ?? choice.flatMap { CompanionModelIdentity($0.model)?.embeddedEffort }
+                // Unknown providers only need parsing to fill in a missing effort label.
+                let model = choice.flatMap { supported || $0.effort == nil ? selection($0.model) : nil }
+                let effort = choice?.effort ?? model?.embeddedEffort
                 return Preset(provider: id, level: level, model: choice?.model, effort: effort,
-                              match: dataset.match(provider: id, model: choice?.model, resolvedID: resolved, effort: choice?.effort))
+                              match: dataset.match(provider: id, model: model, effort: effort))
             }
-            let offered = provider.models.flatMap { model in
-                let efforts: [String?] = model.efforts.isEmpty ? [nil] : model.efforts
-                return efforts.map { effort in
-                    dataset.match(provider: id, model: model.id, resolvedID: provider.resolvedModelIDs[model.id], effort: effort)
-                }
-            }
+            presets += own
+            guard supported else { continue }
             var indexes: [String: Int] = [:]
             func plot(_ match: CompanionBenchmarkMatch, level: CompanionHelperLevel?) {
                 guard let entry = match.entry, let score = entry.scorePct, let cost = entry.costUSDPerTask else { return }
@@ -341,7 +376,13 @@ nonisolated struct CompanionHelperParetoView: Sendable, Equatable {
                 if let level { marks[index].levels.append(level) }
             }
             for preset in own { plot(preset.match, level: preset.level) }
-            for match in offered { plot(match, level: nil) }
+            for model in provider.models {
+                let selected = selection(model.id)
+                let efforts: [String?] = model.efforts.isEmpty ? [nil] : model.efforts
+                for effort in efforts {
+                    plot(dataset.match(provider: id, model: selected, effort: effort), level: nil)
+                }
+            }
 
             for (from, to) in zip(own, own.dropFirst()) {
                 guard let previous = from.match.entry, let next = to.match.entry, previous.isComparable(to: next),
@@ -350,7 +391,6 @@ nonisolated struct CompanionHelperParetoView: Sendable, Equatable {
                       newCost > oldCost, newScore <= oldScore else { continue }
                 regressions.append(.init(provider: id, from: from.level, to: to.level, isFlat: newScore == oldScore))
             }
-            presets += own
         }
         self.presets = presets
         self.marks = marks
