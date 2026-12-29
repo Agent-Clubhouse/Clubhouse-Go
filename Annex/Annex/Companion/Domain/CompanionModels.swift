@@ -164,7 +164,31 @@ struct CompanionHost: Identifiable, Sendable, Equatable {
     }
     var dispatcherDisplayName: String { dispatcherAgent?.displayName ?? CompanionDispatcher.name }
     /// Every listed agent, including the enabled Dispatcher.
-    var allAgents: [CompanionAgent] { projects.flatMap(\.agents) + (dispatcherAgent.map { [$0] } ?? []) }
+    var allAgents: [CompanionAgent] { Self.listedAgents(in: CollectionOfOne(self)) }
+
+    /// A single project can share its array. Otherwise reserve space for every project agent
+    /// and up to one agent per visible Dispatcher, preserving desktop catalog order.
+    static func listedAgents(in hosts: some Collection<CompanionHost>) -> [CompanionAgent] {
+        if hosts.count == 1, let host = hosts.first, host.projects.count <= 1 {
+            var agents = host.projects.first?.agents ?? []
+            if let dispatcher = host.dispatcherAgent {
+                agents.reserveCapacity(agents.count + 1)
+                agents.append(dispatcher)
+            }
+            return agents
+        }
+        var agents: [CompanionAgent] = []
+        agents.reserveCapacity(hosts.reduce(0) { n, host in
+            let dispatcherSlots = host.dispatcher?.isVisible == true ? 1 : 0
+            return host.projects.reduce(n + dispatcherSlots) { $0 + $1.agents.count }
+        })
+        for host in hosts {
+            for project in host.projects { agents.append(contentsOf: project.agents) }
+            if let dispatcher = host.dispatcherAgent { agents.append(dispatcher) }
+        }
+        return agents
+    }
+
     /// The agent behind a target: in its project, or the Dispatcher.
     func agent(for target: CompanionTarget) -> CompanionAgent? {
         if let agent = dispatcherAgent, agent.id == target { return agent }
