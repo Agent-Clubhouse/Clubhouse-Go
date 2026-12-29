@@ -37,27 +37,52 @@ struct CompanionHomeProjectActivityTests {
         .init(entry: entry(members), recordedProjectActivity: { _ in nil })
     }
 
+    private func headerStatus(_ members: [CompanionProjectMember]) -> CompanionAgentStatus? {
+        let layout = CompanionHomeLayout.build([entry(members)], sort: .custom, customOrder: [],
+            projectActivity: { _ in nil }, agentActivity: \.lastActivity)
+        return layout.projects.first?.liveStatus
+    }
+
+    @Test func recordedRecencyIncludesExitedAndOfflineMembersWithoutMakingThemLive() {
+        let recorded = Date(timeIntervalSince1970: 123)
+        var quick = member("Laptop", status: .approval, turn: recorded)
+        quick.project.agents[0].isQuick = true
+        quick.project.agents[0].hasExited = true
+        let offline = member("Studio", status: .waiting, connection: .offline, activity: recorded.addingTimeInterval(1))
+        let members = [quick, offline, member("Mini", status: .sleeping)]
+        var calls: [String] = []
+        let rank = CompanionHomeProjectActivity(entry: entry(members), recordedProjectActivity: {
+            calls.append($0.hostID)
+            return Date(timeIntervalSince1970: .infinity)
+        })
+        #expect(calls == ["Laptop", "Studio", "Mini"])
+        #expect(!rank.isRunning && rank.lastActivity == recorded.addingTimeInterval(1))
+        #expect(activity([quick]).lastActivity == recorded)
+        #expect(headerStatus([quick, offline]) == nil)
+        #expect(headerStatus(members) == .sleeping)
+    }
+
     @Test func eitherLiveMemberAloneOrBothKeepTheMergedProjectRunning() {
         for statuses: [CompanionAgentStatus] in [[.working, .sleeping], [.sleeping, .working], [.working, .working]] {
             let members = [member("Studio", status: statuses[0]), member("Laptop", status: statuses[1])]
             #expect(activity(members).isRunning)
-            #expect(activity(members).status == .working)
+            #expect(headerStatus(members) == .working)
         }
         #expect(!activity([member("Studio", status: .sleeping), member("Laptop", status: .stopped)]).isRunning)
     }
 
     @Test func theMostUrgentLiveMemberWinsRegardlessOfCanonicalCopy() {
         for statuses: [CompanionAgentStatus] in [[.working, .approval], [.approval, .working]] {
-            #expect(activity([member("Studio", status: statuses[0]), member("Laptop", status: statuses[1])]).status == .approval)
+            #expect(headerStatus([member("Studio", status: statuses[0]), member("Laptop", status: statuses[1])]) == .approval)
         }
-        #expect(activity([member("Studio", status: .waiting), member("Laptop", status: .failed)]).status == .waiting)
+        #expect(headerStatus([member("Studio", status: .waiting), member("Laptop", status: .failed)]) == .waiting)
     }
 
     @Test func unavailableCachedWorkIsNeverLiveAndDoesNotKeepTheGroupActive() {
         for connection: CompanionConnection in [.offline, .connecting, .reconnecting, .synchronizing, .failed("Lost") ] {
             let members = [member("Studio", status: .sleeping), member("Laptop", status: .working, connection: connection)]
             #expect(!activity(members).isRunning)
-            #expect(activity(members).status == .sleeping)
+            #expect(headerStatus(members) == .sleeping)
             let group = entry(members)
             let layout = CompanionHomeLayout.build([group], sort: .recent, customOrder: [],
                 shared: { _ in .init(inactive: true, idle: true) },

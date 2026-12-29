@@ -11,9 +11,17 @@ struct CompanionHomeSummary: Equatable, Sendable {
 
     init(hosts: [CompanionHost], needsYou: Int) {
         // Cached agents on unavailable desktops describe the last snapshot, not live work.
-        working = hosts.filter(\.showsCurrentWork).flatMap(\.allAgents).filter { $0.status == .working }.count
+        var working = 0, connected = 0
+        for host in hosts where host.showsCurrentWork {
+            connected += 1
+            for project in host.projects {
+                for agent in project.agents where agent.status == .working { working += 1 }
+            }
+            if host.dispatcherAgent?.status == .working { working += 1 }
+        }
+        self.working = working
         self.needsYou = needsYou
-        connected = hosts.filter(\.showsCurrentWork).count
+        self.connected = connected
         isFreshening = hosts.contains(where: \.isFreshening)
         desktops = hosts.count
     }
@@ -37,7 +45,10 @@ struct CompanionHomeScope: Sendable {
         self.selectedHostID = selectedHostID.flatMap { id in hosts.contains { $0.id == id } ? id : nil }
     }
 
-    var hosts: [CompanionHost] { allHosts.filter { selectedHostID == nil || $0.id == selectedHostID } }
+    var hosts: [CompanionHost] {
+        guard let selectedHostID else { return allHosts }
+        return allHosts.filter { $0.id == selectedHostID }
+    }
     var impliedHostID: String? { selectedHostID ?? (allHosts.count == 1 ? allHosts.first?.id : nil) }
     var showsHostTags: Bool { allHosts.count > 1 && selectedHostID == nil }
     func contains(_ target: CompanionTarget) -> Bool { selectedHostID == nil || target.hostID == selectedHostID }
@@ -45,16 +56,14 @@ struct CompanionHomeScope: Sendable {
     func projects(_ entries: [CompanionProjectEntry]) -> [CompanionProjectEntry] {
         guard let selectedHostID else { return entries }
         return entries.compactMap { entry in
-            let members = entry.members.filter { $0.host.id == selectedHostID }
+            if entry.linkedMembers.isEmpty { return entry.host.id == selectedHostID ? entry : nil }
+            let members = entry.linkedMembers.filter { $0.host.id == selectedHostID }
             guard let first = members.first else { return nil }
-            var scoped = entry
-            scoped.host = first.host
-            scoped.project = first.project
-            scoped.project.name = entry.project.name
-            scoped.project.agents = members.flatMap(\.project.agents)
-            scoped.linkedMembers = entry.linkedMembers.isEmpty ? [] : members
+            var project = first.project
+            project.name = entry.project.name
+            for member in members.dropFirst() { project.agents += member.project.agents }
             // Keep linkID/orderKey stable while the command target follows the selected copy.
-            return scoped
+            return .init(host: first.host, project: project, linkedMembers: members, linkID: entry.linkID)
         }
     }
 }
@@ -121,26 +130,30 @@ struct CompanionHomeOfflineMachineSummary: Equatable, Sendable {
 /// a legitimately long-running turn. Recency never reads live conversation/tool timestamps.
 struct CompanionHomeProjectActivity: Equatable, Sendable {
     let isRunning: Bool
-    let status: CompanionAgentStatus?
     let lastActivity: Date?
 
-    private static let statusOrder: [CompanionAgentStatus] = [.approval, .waiting, .failed, .working, .starting, .idle, .completed, .sleeping, .stopped]
-
     init(entry: CompanionProjectEntry, recordedProjectActivity: (CompanionProjectTarget) -> Date?) {
-        let live = CompanionHomeLayout.liveAgents(entry)
-        isRunning = live.contains(where: CompanionHomeLayout.isAwake)
-        status = Self.liveStatus(live)
-        lastActivity = entry.members.flatMap { member in
-            [recordedProjectActivity(member.id)] + member.project.agents.flatMap { [$0.lastActivity, $0.turnStartedAt] }
-        }.compactMap { $0 }.filter { $0.timeIntervalSinceReferenceDate.isFinite }.max()
-    }
-
-    static func liveStatus(_ agents: [CompanionAgent]) -> CompanionAgentStatus? {
-        agents.enumerated().min {
-            let a = statusOrder.firstIndex(of: $0.element.status) ?? statusOrder.count
-            let b = statusOrder.firstIndex(of: $1.element.status) ?? statusOrder.count
-            return a == b ? $0.offset < $1.offset : a < b
-        }?.element.status
+        var running = false
+        var latest: Date?
+        func record(_ date: Date?) {
+            guard let date, date.timeIntervalSinceReferenceDate.isFinite else { return }
+            if let latest, latest >= date { return }
+            latest = date
+        }
+        for member in entry.members {
+            record(recordedProjectActivity(member.id))
+            let live = member.host.showsCurrentWork
+            // Offline and exited agents still contribute recorded dates.
+            for agent in member.project.agents {
+                record(agent.lastActivity)
+                record(agent.turnStartedAt)
+                if live, !running, !CompanionFinishedRuns.hasFinished(agent), CompanionHomeLayout.isAwake(agent) {
+                    running = true
+                }
+            }
+        }
+        isRunning = running
+        lastActivity = latest
     }
 
     /// Recent ranks any-member running first, then max recorded recency; ties keep catalog order.
@@ -238,14 +251,37 @@ struct CompanionHomeLayout: Sendable, Equatable {
             let isPinned = states.contains { $0?.pinned == true }
             let isIdle = isIdle(states, running: live.contains(where: isAwake))
             let group = CompanionProjectGroup(entry: entry, isPinned: isPinned, isIdle: isIdle,
-                                              tree: tree, liveStatus: CompanionHomeProjectActivity.liveStatus(live))
+                                              tree: tree, liveStatus: liveStatus(live))
             if isPinned { pinned.append(group) } else if isIdle { idle.append(group) } else { active.append(group) }
         }
         return .init(projects: pinned + active, idle: idle)
     }
 
+    private static let statusOrder: [CompanionAgentStatus] = [.approval, .waiting, .failed, .working, .starting, .idle, .completed, .sleeping, .stopped]
+
+    private static func liveStatus(_ agents: [CompanionAgent]) -> CompanionAgentStatus? {
+        var best = Int.max
+        var status: CompanionAgentStatus?
+        for agent in agents {
+            let rank = statusOrder.firstIndex(of: agent.status) ?? statusOrder.count
+            if rank < best {
+                best = rank
+                status = agent.status
+                if rank == 0 { break }
+            }
+        }
+        return status
+    }
+
     static func liveAgents(_ entry: CompanionProjectEntry) -> [CompanionAgent] {
-        entry.members.filter(\.host.showsCurrentWork).flatMap(\.project.agents).filter { !CompanionFinishedRuns.hasFinished($0) }
+        // The usual single live member can share its catalog array unchanged.
+        var live: [CompanionAgent] = []
+        for member in entry.members where member.host.showsCurrentWork {
+            if live.isEmpty { live = member.project.agents }
+            else { live += member.project.agents }
+        }
+        live.removeAll(where: CompanionFinishedRuns.hasFinished)
+        return live
     }
     /// Whether a project folds as idle: its desktop says so for every copy, none is pinned, and nothing in it is awake.
     static func isIdle(_ entry: CompanionProjectEntry, shared: (CompanionProjectTarget) -> CompanionProjectState?) -> Bool {

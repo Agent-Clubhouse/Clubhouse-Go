@@ -20,6 +20,22 @@ private func entries(_ projects: [(String, [CompanionAgent])]) -> [CompanionProj
 
 
 struct CompanionHomeSummaryTests {
+    @Test func headerCountsVisibleDispatchersAndQuietReconnectsOnce() {
+        var host = entries([("p1", [agent("worker", .working), agent("idle")])])[0].host
+        host.dispatcher = .init(enabled: true, agent: agent("dispatcher", .working, project: "__dispatcher__"))
+        #expect(CompanionHomeSummary(hosts: [host], needsYou: 0).working == 2)
+        host.dispatcher?.enabled = false
+        #expect(CompanionHomeSummary(hosts: [host], needsYou: 0).working == 1)
+        host.dispatcher?.enabled = true
+        host.connection = .reconnecting
+        host.hasLoadedCatalog = true
+        host.freshensQuietly = true
+        let refreshing = CompanionHomeSummary(hosts: [host], needsYou: 2)
+        #expect(refreshing.working == 2 && refreshing.connected == 1 && refreshing.isFreshening)
+        host.freshensQuietly = false
+        #expect(CompanionHomeSummary(hosts: [host], needsYou: 0).working == 0)
+    }
+
     @Test func unavailableDesktopsCachedWorkingAgentsDoNotCountAsLiveWork() {
         let online = entries([("p1", [agent("live", .working)])])[0].host
         var cached = CompanionHost(id: "offline", name: "Offline Mac", endpoint: "", connection: .offline,
