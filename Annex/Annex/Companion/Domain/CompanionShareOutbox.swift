@@ -180,6 +180,325 @@ nonisolated struct CompanionShareIndex: Codable, Equatable, Sendable {
     }
 }
 
+/// Linear-time HTML snippet-to-plain-text extractor for Share Extension intake.
+/// Never loads a web view, scripts, stylesheets, comments or remote images.
+nonisolated enum CompanionShareHTMLSnippet {
+    /// WHATWG HTML5 §13.2.5.6 & §13.2.5.15–31 script data state machine.
+    private enum ScriptState {
+        case data
+        case escaped
+        case escapedDash
+        case escapedDashDash
+        case doubleEscaped
+        case doubleEscapedDash
+        case doubleEscapedDashDash
+    }
+    private enum AttrState { case beforeName, name, afterName, beforeValue, unquotedValue, quoted(Unicode.Scalar) }
+
+    static func plainText(from html: String) -> String {
+        let scalars = html.unicodeScalars
+        let end = scalars.endIndex
+        var out = String.UnicodeScalarView()
+        out.reserveCapacity(scalars.count)
+        var i = scalars.startIndex
+        var inHead = false
+        var rawTextTag: String?
+        var scriptState: ScriptState = .data
+
+        func matchASCII(_ token: StaticString, at start: String.UnicodeScalarView.Index) -> String.UnicodeScalarView.Index? {
+            token.withUTF8Buffer { bytes in
+                var cursor = start
+                for byte in bytes {
+                    guard cursor < end, scalars[cursor].value == UInt32(byte) else { return nil }
+                    scalars.formIndex(after: &cursor)
+                }
+                return cursor
+            }
+        }
+
+        func isASCIIWhitespace(_ scalar: Unicode.Scalar) -> Bool {
+            scalar == " " || scalar == "\t" || scalar == "\n" || scalar == "\r" || scalar.value == 0x0C
+        }
+
+        /// Matches `<script` or `</script` followed by a single HTML5 delimiter (ASCII whitespace, `/`, or `>`)
+        /// and consumes ONLY through that delimiter byte (WHATWG §13.2.5.26 / §13.2.5.31).
+        func matchScriptDelimiterTag(closing: Bool, at start: String.UnicodeScalarView.Index) -> String.UnicodeScalarView.Index? {
+            var cursor = start
+            guard cursor < end, scalars[cursor] == "<" else { return nil }
+            scalars.formIndex(after: &cursor)
+            if closing {
+                guard cursor < end, scalars[cursor] == "/" else { return nil }
+                scalars.formIndex(after: &cursor)
+            }
+            for byte in "script".utf8 {
+                guard cursor < end else { return nil }
+                let value = scalars[cursor].value
+                let lower = (value >= 65 && value <= 90) ? value + 32 : value
+                guard lower == UInt32(byte) else { return nil }
+                scalars.formIndex(after: &cursor)
+            }
+            guard cursor < end else { return nil }
+            let delimiter = scalars[cursor]
+            guard delimiter == ">" || delimiter == "/" || isASCIIWhitespace(delimiter) else { return nil }
+            scalars.formIndex(after: &cursor)
+            return cursor
+        }
+
+        func matchRawCloseTag(_ tag: String, at start: String.UnicodeScalarView.Index) -> String.UnicodeScalarView.Index? {
+            var cursor = start
+            guard cursor < end, scalars[cursor] == "<" else { return nil }
+            scalars.formIndex(after: &cursor)
+            guard cursor < end, scalars[cursor] == "/" else { return nil }
+            scalars.formIndex(after: &cursor)
+            for byte in tag.utf8 {
+                guard cursor < end else { return nil }
+                let value = scalars[cursor].value
+                let lower = (value >= 65 && value <= 90) ? value + 32 : value
+                guard lower == UInt32(byte) else { return nil }
+                scalars.formIndex(after: &cursor)
+            }
+            guard cursor < end else { return nil }
+            let boundary = scalars[cursor]
+            guard boundary == ">" || boundary == "/" || isASCIIWhitespace(boundary) else { return nil }
+            while cursor < end, scalars[cursor] != ">" {
+                scalars.formIndex(after: &cursor)
+            }
+            if cursor < end { scalars.formIndex(after: &cursor) }
+            return cursor
+        }
+
+        while i < end {
+            if let rawTag = rawTextTag {
+                if rawTag == "script" {
+                    let current = scalars[i]
+                    switch scriptState {
+                    case .data:
+                        if current == "<" {
+                            // §13.2.5.18–19: `<!--` enters scriptDataEscapedDashDash so `<!-->` and `<!--->` close back to .data.
+                            if let afterOpen = matchASCII("<!--", at: i) {
+                                scriptState = .escapedDashDash
+                                i = afterOpen
+                                continue
+                            }
+                            if let afterClose = matchRawCloseTag("script", at: i) {
+                                rawTextTag = nil
+                                scriptState = .data
+                                i = afterClose
+                                continue
+                            }
+                        }
+                        scalars.formIndex(after: &i)
+                    case .escaped:
+                        if current == "-" {
+                            scriptState = .escapedDash
+                            scalars.formIndex(after: &i)
+                        } else if current == "<" {
+                            if let afterClose = matchRawCloseTag("script", at: i) {
+                                rawTextTag = nil
+                                scriptState = .data
+                                i = afterClose
+                            } else if let afterDoubleOpen = matchScriptDelimiterTag(closing: false, at: i) {
+                                scriptState = .doubleEscaped
+                                i = afterDoubleOpen
+                            } else {
+                                scalars.formIndex(after: &i)
+                            }
+                        } else {
+                            scalars.formIndex(after: &i)
+                        }
+                    case .escapedDash:
+                        if current == "-" {
+                            scriptState = .escapedDashDash
+                            scalars.formIndex(after: &i)
+                        } else if current == "<" {
+                            scriptState = .escaped
+                        } else {
+                            scriptState = .escaped
+                            scalars.formIndex(after: &i)
+                        }
+                    case .escapedDashDash:
+                        if current == "-" {
+                            scalars.formIndex(after: &i)
+                        } else if current == ">" {
+                            scriptState = .data
+                            scalars.formIndex(after: &i)
+                        } else if current == "<" {
+                            scriptState = .escaped
+                        } else {
+                            scriptState = .escaped
+                            scalars.formIndex(after: &i)
+                        }
+                    case .doubleEscaped:
+                        if current == "-" {
+                            scriptState = .doubleEscapedDash
+                            scalars.formIndex(after: &i)
+                        } else if current == "<" {
+                            if let afterDoubleClose = matchScriptDelimiterTag(closing: true, at: i) {
+                                scriptState = .escaped
+                                i = afterDoubleClose
+                            } else {
+                                scalars.formIndex(after: &i)
+                            }
+                        } else {
+                            scalars.formIndex(after: &i)
+                        }
+                    case .doubleEscapedDash:
+                        if current == "-" {
+                            scriptState = .doubleEscapedDashDash
+                            scalars.formIndex(after: &i)
+                        } else if current == "<" {
+                            scriptState = .doubleEscaped
+                        } else {
+                            scriptState = .doubleEscaped
+                            scalars.formIndex(after: &i)
+                        }
+                    case .doubleEscapedDashDash:
+                        if current == "-" {
+                            scalars.formIndex(after: &i)
+                        } else if current == ">" {
+                            scriptState = .data
+                            scalars.formIndex(after: &i)
+                        } else if current == "<" {
+                            scriptState = .doubleEscaped
+                        } else {
+                            scriptState = .doubleEscaped
+                            scalars.formIndex(after: &i)
+                        }
+                    }
+                    continue
+                }
+                if scalars[i] == "<", let afterClose = matchRawCloseTag(rawTag, at: i) {
+                    rawTextTag = nil
+                    i = afterClose
+                } else {
+                    scalars.formIndex(after: &i)
+                }
+                continue
+            }
+
+            let scalar = scalars[i]
+            if scalar == "<" {
+                // Strip HTML comments (including embedded '>' and unclosed comments) outside raw-text elements.
+                if let afterOpen = matchASCII("<!--", at: i) {
+                    i = afterOpen
+                    if i < end, scalars[i] == ">" {
+                        scalars.formIndex(after: &i)
+                        continue
+                    }
+                    if let afterAbrupt = matchASCII("->", at: i) {
+                        i = afterAbrupt
+                        continue
+                    }
+                    while i < end {
+                        if let afterClose = matchASCII("-->", at: i) ?? matchASCII("--!>", at: i) {
+                            i = afterClose
+                            break
+                        }
+                        scalars.formIndex(after: &i)
+                    }
+                    continue
+                }
+                // Parse a tag linearly, entering quoted-value mode only at the start of an attribute value
+                // (after '=' + optional whitespace) so apostrophes inside unquoted values never open a quote.
+                scalars.formIndex(after: &i)
+                let tagStart = i
+                var nameEnd = tagStart
+                while nameEnd < end, !isASCIIWhitespace(scalars[nameEnd]),
+                      scalars[nameEnd] != ">", scalars[nameEnd] != "<" {
+                    scalars.formIndex(after: &nameEnd)
+                }
+                i = nameEnd
+                var attrState: AttrState = .beforeName
+                var closed = false
+                while i < end {
+                    let current = scalars[i]
+                    switch attrState {
+                    case .quoted(let activeQuote):
+                        if current == activeQuote { attrState = .beforeName }
+                    case .beforeValue:
+                        if isASCIIWhitespace(current) {
+                            break
+                        } else if current == "\"" || current == "'" {
+                            attrState = .quoted(current)
+                        } else if current == ">" {
+                            closed = true
+                        } else if current == "<" {
+                            break
+                        } else {
+                            attrState = .unquotedValue
+                        }
+                        if closed || current == "<" { break }
+                    case .unquotedValue:
+                        if isASCIIWhitespace(current) {
+                            attrState = .beforeName
+                        } else if current == ">" {
+                            closed = true
+                        }
+                    case .beforeName:
+                        if current == ">" {
+                            closed = true
+                        } else if !isASCIIWhitespace(current) && current != "/" && current != "<" {
+                            attrState = .name
+                        }
+                    case .name:
+                        if current == "=" {
+                            attrState = .beforeValue
+                        } else if isASCIIWhitespace(current) {
+                            attrState = .afterName
+                        } else if current == ">" {
+                            closed = true
+                        }
+                    case .afterName:
+                        if current == "=" {
+                            attrState = .beforeValue
+                        } else if current == ">" {
+                            closed = true
+                        } else if !isASCIIWhitespace(current) && current != "<" {
+                            attrState = .name
+                        }
+                    }
+                    if closed { break }
+                    if case .quoted = attrState {
+                        scalars.formIndex(after: &i)
+                        continue
+                    }
+                    if current == "<" { break }
+                    scalars.formIndex(after: &i)
+                }
+                guard closed else { continue }
+                scalars.formIndex(after: &i)
+                let name = String(scalars[tagStart..<nameEnd]).lowercased()
+                if name == "script" || name == "style" {
+                    rawTextTag = name
+                    scriptState = .data
+                } else if name == "head" {
+                    inHead = true
+                } else if name == "/head" {
+                    inHead = false
+                } else if !inHead && (name == "br" || name == "br/" || name == "/p" || name == "/div" || name == "/li") {
+                    out.append("\n")
+                }
+            } else if !inHead {
+                if scalar == "&" {
+                    if let next = matchASCII("&nbsp;", at: i) { out.append(" "); i = next }
+                    else if let next = matchASCII("&quot;", at: i) { out.append("\""); i = next }
+                    else if let next = matchASCII("&apos;", at: i) ?? matchASCII("&#39;", at: i) { out.append("'"); i = next }
+                    else if let next = matchASCII("&lt;", at: i) { out.append("<"); i = next }
+                    else if let next = matchASCII("&gt;", at: i) { out.append(">"); i = next }
+                    else if let next = matchASCII("&amp;", at: i) { out.append("&"); i = next }
+                    else { out.append(scalar); scalars.formIndex(after: &i) }
+                } else {
+                    out.append(scalar)
+                    scalars.formIndex(after: &i)
+                }
+            } else {
+                scalars.formIndex(after: &i)
+            }
+        }
+        return String(out)
+    }
+}
+
 #if !SHARE_EXTENSION
 /// Small, equality-checked projection so unrelated catalog/status churn cannot trigger more drains.
 struct CompanionShareCatalog: Equatable, Sendable {

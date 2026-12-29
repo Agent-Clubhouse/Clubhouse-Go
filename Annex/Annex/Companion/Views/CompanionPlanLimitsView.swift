@@ -284,12 +284,17 @@ private struct CompanionUsageMachine: View {
                     ForEach(summary.otherProviders) { row in usageRow(row.provider, totals: row.totals) }
                 }
             }
+            if summary.days == days, let partial = summary.partialHistoryText {
+                Text(partial)
+                    .foregroundStyle(.secondary)
+                    .accessibilityIdentifier("usage-partial-history")
+            }
             if summary.days == days, !summary.linesRecorded {
                 Text("Usage logging is off. Recording requires Logging and core:usage at Info or more detail.")
                     .foregroundStyle(.secondary)
             }
         } header: {
-            if summary.days == days { Text("Tokens used · Since \(summary.since) (UTC)") }
+            if summary.days == days { Text("Tokens used · \(summary.periodText)") }
             else { Text("Tokens used") }
         } footer: {
             if summary.days == days, !summary.noLines {

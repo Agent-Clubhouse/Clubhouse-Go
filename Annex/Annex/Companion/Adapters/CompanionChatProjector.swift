@@ -32,6 +32,10 @@ nonisolated struct CompanionChatProjector {
     var allowsHistoricalQueueInference = false
     private var sessionQueue: String?
     private var runtimeOwnedMessageIDs: Set<String> = []
+    /// Messages settled to `.failed` only by local session-end abandonment (not an explicit runtime terminal transition).
+    private var settledBySessionEndIDs: Set<String> = []
+    /// Messages explicitly removed by `queue_state(removed)` / `queue_removed` so stale membership lists never resurrect them.
+    private var terminalRemovedIDs: Set<String> = []
     var queueRemovalSupported = false
     /// The composer's model, effort and level, folded from this session's events. Shown only while the session is live.
     var controls = CompanionChatControls()
@@ -179,23 +183,74 @@ nonisolated struct CompanionChatProjector {
         case "queue_state":
             guard sequence > queueStateSequence else { return }
             queueStateSequence = sequence
-            queuedMessageIDs = Set(data["queuedMessageIds"].arrayValue.compactMap(\.string))
-            let transitionIDs = Set((data["transition"]?["messageIds"]).arrayValue.compactMap(\.string))
-            runtimeOwnedMessageIDs.formUnion(queuedMessageIDs.union(transitionIDs))
-            applyQueueMembership()
-            if let transition = data["transition"], let name = transition["status"]?.string,
-               let state = CompanionMessage.QueueState(rawValue: name) {
-                if state == .removed { removeQueuedRows(transitionIDs); return }
+            let incomingQueued = Set(data["queuedMessageIds"].arrayValue.compactMap(\.string))
+            let transition = data["transition"]
+            let transitionIDs = Set((transition?["messageIds"]).arrayValue.compactMap(\.string))
+            runtimeOwnedMessageIDs.formUnion(incomingQueued.union(transitionIDs))
+            let normalized = transition.flatMap(Self.normalizeQueueTransition)
+            queuedMessageIDs = incomingQueued.filter { !isTerminalQueueID($0) }
+            if let state = normalized {
+                if state == .removed {
+                    // Removal only drops still-queued/non-terminal rows; already delivery_unknown/terminal rows remain in the timeline.
+                    let removable = transitionIDs.filter { id in
+                        guard let existing = message(id: id) else { return true }
+                        return existing.queueState?.isTerminal != true
+                    }
+                    queuedMessageIDs.subtract(transitionIDs)
+                    terminalRemovedIDs.formUnion(removable)
+                    applyQueueMembership()
+                    removeQueuedRows(removable)
+                    return
+                }
+                applyQueueMembership()
                 let queued = queuedMessageIDs
                 for id in transitionIDs {
+                    let wasSettledBySessionEnd = settledBySessionEndIDs.contains(id)
                     var clearContent = false
+                    var clearSettledMark = false
+                    var removeFromQueued = false
                     mutateMessage(id: id) { message in
-                        message.queueState = queued.contains(message.id) ? .queued : state == .queued ? .submitted : state
+                        if case .deliveryUnknown(let existingDurable) = message.queueState {
+                            // Fence (Desktop queue-state.ts): once delivery_unknown, ignore queued/dispatching/delivered/failed.
+                            // Only another delivery_unknown gets through, and it can only upgrade unsaved -> durable.
+                            if case .deliveryUnknown(let incomingDurable) = state, !existingDurable && incomingDurable {
+                                message.queueState = .deliveryUnknown(durable: true)
+                            }
+                            clearContent = true
+                            return
+                        }
+                        if let current = message.queueState, current.isTerminal {
+                            // A row abandoned only by local session end may still be reconciled by a late explicit
+                            // delivered or delivery_unknown transition, and an explicit failed transition promotes it
+                            // to an authoritative failure so a later delivered cannot override it.
+                            if current == .failed && wasSettledBySessionEnd {
+                                if state == .delivered || state.isDeliveryUnknown {
+                                    clearSettledMark = true
+                                    message.queueState = state
+                                } else if state == .failed {
+                                    clearSettledMark = true
+                                }
+                            }
+                            clearContent = true
+                            return
+                        }
+                        if state.isTerminal {
+                            removeFromQueued = true
+                            clearSettledMark = true
+                            message.queueState = state
+                        } else {
+                            message.queueState = queued.contains(message.id) ? .queued : state == .queued ? .submitted : state
+                        }
                         clearContent = !Self.isPending(message)
                     }
+                    if removeFromQueued { queuedMessageIDs.remove(id) }
+                    if clearSettledMark { settledBySessionEndIDs.remove(id) }
                     if clearContent { queuedContentParts[id] = nil }
                 }
+                releaseCompletedQueueContent()
+                return
             }
+            applyQueueMembership()
             releaseCompletedQueueContent()
         case "queue_removed":
             // Legacy event remains useful for history. New queue_state/snapshot
@@ -205,7 +260,12 @@ nonisolated struct CompanionChatProjector {
             let ids = Set(data["messageIds"].arrayValue.compactMap(\.string))
             runtimeOwnedMessageIDs.formUnion(ids)
             queuedMessageIDs.subtract(ids)
-            removeQueuedRows(ids)
+            let removable = ids.filter { id in
+                guard let existing = message(id: id) else { return true }
+                return existing.queueState?.isTerminal != true
+            }
+            terminalRemovedIDs.formUnion(removable)
+            removeQueuedRows(removable)
         case "agent_message_chunk", "agent_message":
             guard let messageID = data["messageId"]?.string, let text = data["text"]?.string else { return }
             let existing = message(id: messageID)
@@ -333,6 +393,32 @@ nonisolated struct CompanionChatProjector {
         return [text(header)] + parts.enumerated().flatMap { [text(label($0.offset))] + $0.element }
     }
 
+    /// Normalizes a `queue_state.transition` payload in parity with Desktop `normalizeQueueTransition`
+    /// (`src/shared/chat/queue-state.ts`): Annex wire form `{ status: "failed", reason: "delivery_unknown" }`
+    /// becomes `.deliveryUnknown(durable:)`, while plain `"failed"` stays definite `.failed`.
+    static func normalizeQueueTransition(_ transition: AnnexJSON) -> CompanionMessage.QueueState? {
+        guard let name = transition["status"]?.string else { return nil }
+        let durable = transition["durable"] != .bool(false)
+        switch name {
+        case "queued": return .queued
+        case "dispatching": return .dispatching
+        case "delivered": return .delivered
+        case "failed":
+            if transition["reason"]?.string == "delivery_unknown" {
+                return .deliveryUnknown(durable: durable)
+            }
+            return .failed
+        case "delivery_unknown": return .deliveryUnknown(durable: durable)
+        case "removed": return .removed
+        case "submitted": return .submitted
+        default: return nil
+        }
+    }
+
+    private func isTerminalQueueID(_ id: String) -> Bool {
+        terminalRemovedIDs.contains(id) || message(id: id)?.queueState?.isTerminal == true
+    }
+
     private static func isPending(_ message: CompanionMessage) -> Bool {
         message.role == .user && [.submitted, .queued, .dispatching].contains(message.queueState)
     }
@@ -345,6 +431,12 @@ nonisolated struct CompanionChatProjector {
         let queued = data["delivery"]?.string == "queued"
         // queuedWith has meaning only for queued delivery. In particular, Annex steer events stay separate.
         let itemID = queued ? data["queuedWith"]?.string ?? messageID : messageID
+        if queued, terminalRemovedIDs.contains(itemID) || terminalRemovedIDs.contains(messageID) { return }
+        if let existing = message(id: itemID) {
+            if existing.queueState?.isDeliveryUnknown == true { return }
+            if queued, existing.queueState?.isTerminal == true { return }
+        }
+        settledBySessionEndIDs.remove(itemID)
         if queued, sessionQueue == "client" || data["queuedWith"]?.string != nil { runtimeOwnedMessageIDs.insert(itemID) }
         if queued, data["queuedWith"]?.string != nil, var target = message(id: itemID), Self.isPending(target) {
             let parts = (queuedContentParts[itemID] ?? [[.object(["type": .string("text"), "text": .string(target.text)])]]) + [content]
@@ -408,8 +500,9 @@ nonisolated struct CompanionChatProjector {
         if snapshot["readOnly"].boolValue { settleQueuedMessages(); return }
         guard let sequence = snapshot["queueStateSeq"]?.integer, sequence >= queueStateSequence else { return }
         queueStateSequence = sequence
-        queuedMessageIDs = Set(snapshot["queuedMessageIds"].arrayValue.compactMap(\.string))
-        runtimeOwnedMessageIDs.formUnion(queuedMessageIDs)
+        let snapshotQueued = Set(snapshot["queuedMessageIds"].arrayValue.compactMap(\.string))
+        runtimeOwnedMessageIDs.formUnion(snapshotQueued)
+        queuedMessageIDs = snapshotQueued.filter { !isTerminalQueueID($0) }
         queueRemovalSupported = snapshot["queueRemovalSupported"].boolValue
         setCapability(.removeQueued, queueRemovalSupported)
         applyQueueMembership()
@@ -424,6 +517,7 @@ nonisolated struct CompanionChatProjector {
     private mutating func applyQueueMembership() {
         for index in items.indices {
             if case .message(var message) = items[index] {
+                if message.queueState?.isTerminal == true { continue }
                 if queuedMessageIDs.contains(message.id) { message.queueState = .queued }
                 else if runtimeOwnedMessageIDs.contains(message.id), [.queued, .submitted].contains(message.queueState) {
                     // The full list can recover a missed transition, but cannot prove successful delivery.
@@ -468,6 +562,7 @@ nonisolated struct CompanionChatProjector {
             guard case .message(var message) = item, Self.isPending(message) else { timeline.append(item); continue }
             let sending = message.queueState == .dispatching
             message.queueState = .failed
+            settledBySessionEndIDs.insert(message.id)
             queuedContentParts[message.id] = nil
             // A dispatching row already entered the timeline; rows still waiting join its end in queue order.
             if sending { timeline.append(.message(message)) } else { waiting.append(.message(message)) }

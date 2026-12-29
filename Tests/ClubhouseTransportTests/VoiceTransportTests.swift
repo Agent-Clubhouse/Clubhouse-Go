@@ -116,3 +116,34 @@ private actor CappedVoiceIO: AnnexIO {
     }
     #expect(await io.all().count == 5)
 }
+
+@Test func summaryAndTranscriptRoutesUseExactDesktopPathsAndValidateInputs() async throws {
+    let io = VoiceIO([
+        .init(status: 200, data: Data(#"{"sessionId":"vb_1","status":"written","summary":"Done."}"#.utf8)),
+        .init(status: 200, data: Data(#"{"sessionId":"vb_1","turns":[]}"#.utf8)),
+        .init(status: 200, data: Data(#"{"sessionId":"vb_1","turns":[]}"#.utf8)),
+    ])
+    let transport = try await makeTransport(io)
+    #expect(try await transport.voice(.summary(sessionID: "vb_1"), body: nil).status == 200)
+    #expect(try await transport.voice(.transcript(sessionID: "vb_1", cursor: nil), body: nil).status == 200)
+    #expect(try await transport.voice(.transcript(sessionID: "vb_1", cursor: "tok_2"), body: nil).status == 200)
+
+    let requests = await io.all()
+    #expect(requests.map(\.httpMethod) == ["GET", "GET", "GET"])
+    #expect(requests.map { $0.url?.path } == [
+        "/api/v1/mobile/voice/session/vb_1/summary",
+        "/api/v1/mobile/voice/session/vb_1/transcript",
+        "/api/v1/mobile/voice/session/vb_1/transcript",
+    ])
+    #expect(requests.map { $0.url?.query } == [nil, nil, "cursor=tok_2"])
+
+    for bad in [
+        AnnexVoiceRoute.summary(sessionID: "../x"),
+        .transcript(sessionID: "a/b", cursor: nil),
+        .transcript(sessionID: "vb_1", cursor: ""),
+        .transcript(sessionID: "vb_1", cursor: "bad\ncursor"),
+    ] {
+        await #expect(throws: AnnexTransportError.invalidEndpoint) { try await transport.voice(bad, body: nil) }
+    }
+    #expect(await io.all().count == 3)
+}

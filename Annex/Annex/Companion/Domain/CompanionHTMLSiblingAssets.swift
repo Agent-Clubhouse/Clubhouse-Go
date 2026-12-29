@@ -34,7 +34,8 @@ nonisolated struct CompanionHTMLSiblingOrigin: Equatable, Sendable {
         let text = url.absoluteString
         guard text.utf8.starts(with: folderURL.utf8) else { return nil }
         let raw = text.dropFirst(folderURL.count).prefix { $0 != "?" && $0 != "#" }
-        guard raw != "document", let path = String(raw).removingPercentEncoding, Self.isSafe(path) else { return nil }
+        guard raw != "document", let path = String(raw).removingPercentEncoding,
+              path != "document", Self.isSafe(path) else { return nil }
         return path
     }
 
@@ -46,12 +47,31 @@ nonisolated struct CompanionHTMLSiblingOrigin: Equatable, Sendable {
             guard CompanionHTMLSiblingFolder.isDescending(form.utf8, windows: false),
                   !form.utf8.contains(UInt8(ascii: ":")) else { return false }
             guard let decoded = form.removingPercentEncoding else {
-                // A stray `%` (`100%.png`) is only a name, but it must not hide an encoded dot or separator.
-                let lower = form.lowercased()
-                return !["%2e", "%2f", "%5c", "%00"].contains(where: lower.contains)
+                // A stray `%` (`100%.png`) is only a name, but it must not hide an encoded dot, separator,
+                // double-encoding `%25`, colon `%3a`, or control byte (`%00`-`%1f`, `%7f`).
+                return !Self.containsDisallowedPercentEncoding(form)
             }
             guard !decoded.utf8.elementsEqual(form.utf8) else { return true }
             form = decoded
+        }
+        return false
+    }
+
+    private static func containsDisallowedPercentEncoding(_ value: String) -> Bool {
+        let bytes = Array(value.utf8)
+        let disallowed: Set<UInt8> = [0x25, 0x2E, 0x2F, 0x3A, 0x5C, 0x7F]
+        func hex(_ byte: UInt8) -> UInt8? {
+            switch byte {
+            case UInt8(ascii: "0")...UInt8(ascii: "9"): byte - UInt8(ascii: "0")
+            case UInt8(ascii: "a")...UInt8(ascii: "f"): byte - UInt8(ascii: "a") + 10
+            case UInt8(ascii: "A")...UInt8(ascii: "F"): byte - UInt8(ascii: "A") + 10
+            default: nil
+            }
+        }
+        for index in bytes.indices where bytes[index] == UInt8(ascii: "%") && index + 2 < bytes.count {
+            guard let hi = hex(bytes[index + 1]), let lo = hex(bytes[index + 2]) else { continue }
+            let decoded = (hi << 4) | lo
+            if decoded < 0x20 || disallowed.contains(decoded) { return true }
         }
         return false
     }
@@ -65,13 +85,27 @@ nonisolated struct CompanionHTMLSiblingFolder: Equatable, Sendable {
     let base: String
 
     init?(document: String, windows: Bool) {
-        guard CompanionContentReference.isAbsolute(document), windows || document.hasPrefix("/"),
+        let validRoot = windows
+            ? Self.hasWindowsDrivePrefix(document)
+            : (document.hasPrefix("/") && !document.hasPrefix("//"))
+        guard validRoot, CompanionContentReference.isAbsolute(document),
               Self.survivesDesktopCleaning(document),
               let separator = document.utf8.lastIndex(where: { Self.isSeparator($0, windows: windows) }) else { return nil }
+        let prefixLength = windows ? 3 : 1
         let base = document.utf8[...separator]
-        // A file at the top of a disk would make the whole disk its folder.
-        guard Self.isDescending(base.dropFirst(windows ? 3 : 1).dropLast(), windows: windows) else { return nil }
+        // A file at the top of a disk would make the whole disk its folder, and the document name itself must be descending.
+        guard Self.isDescending(base.dropFirst(prefixLength).dropLast(), windows: windows),
+              Self.isDescending(document.utf8.dropFirst(prefixLength), windows: windows) else { return nil }
         self.document = document; self.windows = windows; self.base = String(decoding: base, as: UTF8.self)
+    }
+
+    private static func hasWindowsDrivePrefix(_ path: String) -> Bool {
+        let bytes = Array(path.utf8.prefix(3))
+        guard bytes.count == 3 else { return false }
+        let letter = bytes[0]
+        let isASCIILetter = (UInt8(ascii: "A")...UInt8(ascii: "Z")).contains(letter)
+            || (UInt8(ascii: "a")...UInt8(ascii: "z")).contains(letter)
+        return isASCIILetter && bytes[1] == UInt8(ascii: ":") && isSeparator(bytes[2], windows: true)
     }
 
     /// Where to ask the desktop to look. Its answer still has to pass `contains`.
@@ -142,7 +176,9 @@ nonisolated struct CompanionHTMLSiblingAsset: Equatable, Sendable {
     @MainActor init(_ content: CompanionContent) throws {
         guard !content.tooLarge, !content.truncated, content.folder == nil, content.zipListing == nil else { throw CompanionHTMLSiblingError.refused }
         if content.kind == "text", Self.isStylesheet(content.name), let text = content.text {
-            mimeType = "text/css; charset=utf-8"; bytes = Data(text.utf8); return
+            let encoded = Data(text.utf8)
+            guard encoded.count <= CompanionContent.maximumPreviewBytes else { throw CompanionHTMLSiblingError.refused }
+            mimeType = "text/css; charset=utf-8"; bytes = encoded; return
         }
         let allowed: Set<String> = switch content.kind {
         case "image": Self.images
@@ -237,6 +273,7 @@ struct CompanionHTMLSiblingSource {
     /// `completion` runs once, unless `cancel` or `retire` comes first; then never.
     func load(_ relative: String, id: UUID, completion: @escaping Completion) {
         guard !retired else { completion(.failure(CancellationError())); return }
+        guard CompanionHTMLSiblingOrigin.isSafe(relative) else { completion(.failure(CompanionHTMLSiblingError.refused)); return }
         if let asset = cache[relative] {
             cacheOrder.removeAll { $0 == relative }; cacheOrder.append(relative)
             completion(.success(asset)); return
@@ -266,6 +303,7 @@ struct CompanionHTMLSiblingSource {
 
     /// The desktop path of a link the person tapped, for the app's own file viewer.
     func file(_ relative: String) async throws -> String {
+        guard CompanionHTMLSiblingOrigin.isSafe(relative) else { throw CompanionHTMLSiblingError.refused }
         let folder = try await resolvedFolder()
         let target = try await source.resolve(folder.path(of: relative))
         guard !retired else { throw CancellationError() }

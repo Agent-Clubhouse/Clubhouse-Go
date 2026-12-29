@@ -10,11 +10,29 @@ nonisolated struct CompanionUsageSummary: Sendable, Equatable {
 
     var days: Int
     var since: String
+    /// The UTC day (`YYYY-MM-DD`) from which usage history has no known hole. Absent on older hosts or when no day can be named.
+    var coverageStart: String? = nil
+    /// Whether the period isn't known to be recorded whole, so totals are a lower bound. Absent on older hosts.
+    var partialHistory: Bool? = nil
     var providers: [CompanionUsageSummaryProvider]
     var roles: [CompanionUsageRoleRow]
     var otherProviders: [OtherProvider]
     var noLines: Bool
     var linesRecorded: Bool
+
+    /// Mirrors Desktop `periodText` (`src/renderer/features/settings/usage-format.ts`).
+    var periodText: String {
+        "Since \(since) (UTC)\(partialHistory == true ? " · partial" : "")"
+    }
+
+    /// Mirrors Desktop `partialHistoryText` (`src/renderer/features/settings/usage-format.ts`).
+    var partialHistoryText: String? {
+        guard partialHistory == true else { return nil }
+        let lead = "Some turns since \(since) (UTC) may be missing, so these totals are a lower bound."
+        // With recording off there is no unbroken run up to now to point at.
+        guard let coverageStart, coverageStart > since, linesRecorded else { return lead }
+        return "\(lead) Usage history has no known gap from \(coverageStart) (UTC). Turns recorded before then are still counted."
+    }
 
     /// Match Desktop's quota cache for incomplete reads. Token totals, roles and
     /// burn history always come from the newly requested summary.

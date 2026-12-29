@@ -42,6 +42,8 @@ nonisolated enum CompanionVoiceFailure: Error, Equatable, Sendable {
     case voiceOff, keyMissing, disclosureRequired, busy
     case rateLimited(retryAfterSeconds: Int)
     case notPaired, sessionGone, renegotiateUnsupported
+    /// `cursor_expired`: transcript pagination cursor expired on the host; start again without a cursor.
+    case cursorExpired
     /// `resume_refused`: a desktop resume guard failed (window, chain, once-only). One fresh session may still work.
     case resumeRefused
     /// The computer's Clubhouse has no voice broker route (404 without a voice error code).
@@ -69,6 +71,7 @@ nonisolated enum CompanionVoiceFailure: Error, Equatable, Sendable {
         case .rateLimited(let seconds): "Too many calls just now. Try again in \(Self.duration(seconds))."
         case .notPaired: "This device isn't paired with that computer any more. Pair it again in Settings."
         case .sessionGone: "The call ended on your computer."
+        case .cursorExpired: "That transcript page expired. Read the transcript again from the start."
         case .renegotiateUnsupported: "Couldn't move the call to the new network."
         case .resumeRefused: "Couldn't continue the call."
         case .updateDesktop: "Update Clubhouse on your computer to use voice."
@@ -91,7 +94,7 @@ nonisolated enum CompanionVoiceFailure: Error, Equatable, Sendable {
         // Exhaustive on purpose: a new reason must be classified here before it can reach a recovery path.
         switch self {
         case .notPaired, .voiceOff, .keyMissing, .updateDesktop, .disclosureRequired, .busy, .microphoneDenied,
-             .dispatcherOff, .notAllowed, .requestRejected, .startFailed: true
+             .dispatcherOff, .notAllowed, .requestRejected, .startFailed, .cursorExpired: true
         // A reason this app can't classify (an unknown code, an uncoded server error, a malformed answer that may
         // already have started a session) fails closed: only the person's Retry starts again.
         case .unknown, .hostRefusal: true
@@ -209,11 +212,13 @@ nonisolated enum CompanionVoiceEvent: Equatable, Sendable {
     case attention(agentID: String, sessionID: String?)
     /// `voice.attention` kind `cleared`: nothing at all waits on the person any more.
     case attentionCleared(sessionID: String?)
+    /// `voice.summary_ready`: the host finished writing (or marking unavailable) the call's summary.
+    case summaryReady(sessionID: String, messageID: String?)
 
     var sessionID: String? {
         switch self {
         case .transcript(_, _, _, _, let id), .mode(_, let id), .ended(_, let id), .attention(_, let id), .attentionCleared(let id): id
-        case .ending(let id): id
+        case .ending(let id), .summaryReady(let id, _): id
         }
     }
 }
@@ -731,21 +736,26 @@ nonisolated final class CompanionVoiceDefaultsDisclosure: CompanionVoiceDisclosu
     // MARK: Lifecycle teardown (security: never leave a session running without its owner)
 
     /// The voice setting was turned off.
-    func settingDisabled() { stopOnPhone() }
+    func settingDisabled() { stopOnPhone(); afterCall.clear() }
     /// A computer was forgotten or its session pairing ended.
-    func hostRemoved(_ id: String) { if hostID == id { stopOnPhone() } }
+    func hostRemoved(_ id: String) {
+        if hostID == id { stopOnPhone() }
+        if afterCall.card?.hostID == id { afterCall.clear() }
+    }
     /// The computer was paired again (a new pairing incarnation) during this call. Ends it with the same local
     /// semantics as removal (transcript cleared, media released, finalized once) but sends no DELETE: the old
     /// session must never go out over the new pairing, and the old credential is already replaced, so the
     /// computer's session lease ends it. Never resumes or starts a fresh call; the person starts a new one.
     /// A route-only relocation of the same pairing never calls this.
     func pairingReplaced(_ id: String) {
-        guard hostID == id else { return }
-        switch phase {
-        case .connecting, .live, .reconnecting: finish(.ended(.stoppedOnPhone))
-        case .disclosure: dismiss()
-        default: break
+        if hostID == id {
+            switch phase {
+            case .connecting, .live, .reconnecting: finish(.ended(.stoppedOnPhone))
+            case .disclosure: dismiss()
+            default: break
+            }
         }
+        if afterCall.card?.hostID == id { afterCall.clear() }
     }
     /// The app went to the background.
     /// - Disclosure showing (not accepted): it is dismissed. Nothing has been requested, captured or sent; a
@@ -781,6 +791,10 @@ nonisolated final class CompanionVoiceDefaultsDisclosure: CompanionVoiceDisclosu
     // MARK: Desktop events
 
     func handle(_ event: CompanionVoiceEvent, hostID eventHost: String) {
+        if case let .summaryReady(sessionID, _) = event {
+            afterCall.summaryReady(hostID: eventHost, sessionID: sessionID)
+            return
+        }
         guard eventHost == hostID, phase.holdsMicrophone else { return }
         // TODO(contract): current behavior ignores id-less replaced even while live (not only reconnecting).
         // The broker owner must settle event identity requirements; explicit current-session ends still apply.
@@ -807,6 +821,8 @@ nonisolated final class CompanionVoiceDefaultsDisclosure: CompanionVoiceDisclosu
         case .attentionCleared:
             // Every card goes, not just the named agent's: the host may name only the last one answered.
             attention = []
+        case .summaryReady:
+            break
         }
     }
 

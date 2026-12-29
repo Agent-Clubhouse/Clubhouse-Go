@@ -243,14 +243,14 @@ import ClubhouseTransport
         } else {
             let broker = Self.makeLiveVoiceBroker(service: service)
             liveBroker = broker
-            self.voice = Self.makeLiveVoice(broker: broker)
+            self.voice = Self.makeLiveVoice(broker: broker, service: service)
         }
         let availability = voiceAvailability ?? (CompanionVoiceMockScenario.isRequested
             ? CompanionVoiceMockScenario.makeAvailability() : Self.makeLiveVoiceAvailability(service: service))
         #else
         let broker = Self.makeLiveVoiceBroker(service: service)
         liveBroker = broker
-        self.voice = Self.makeLiveVoice(broker: broker)
+        self.voice = Self.makeLiveVoice(broker: broker, service: service)
         let availability = Self.makeLiveVoiceAvailability(service: service)
         #endif
         self.voiceAvailability = availability
@@ -316,11 +316,18 @@ import ClubhouseTransport
             return try await service.voice(binding: binding, route: route, body: body)
         }
     }
-    private static func makeLiveVoice(broker: CompanionLiveVoiceBroker) -> CompanionVoiceController {
-        CompanionVoiceController(
+    private static func makeLiveVoice(broker: CompanionLiveVoiceBroker, service: CompanionLiveService) -> CompanionVoiceController {
+        let summarySource = CompanionLiveVoiceSummarySource(
+            pairing: { [weak broker] hostID, sessionID in broker?.afterCallPairing(hostID: hostID, sessionID: sessionID) }
+        ) { [weak service] binding, route in
+            guard let service else { throw AnnexTransportError.disconnected }
+            return try await service.voice(binding: binding, route: route, body: nil)
+        }
+        return CompanionVoiceController(
             broker: broker,
             makePeer: { CompanionWebRTCVoicePeer() }, audio: CompanionSystemVoiceAudio(),
             pathMonitor: CompanionSystemVoicePath(), disclosure: CompanionVoiceDefaultsDisclosure(),
+            summarySource: summarySource,
             // #1040: the system call UI for outgoing calls; off (or a refused start) keeps the in-app-only path.
             systemCall: CompanionVoiceCallKitSwitch.isEnabled ? CompanionCallKitVoiceCall.shared : nil)
     }

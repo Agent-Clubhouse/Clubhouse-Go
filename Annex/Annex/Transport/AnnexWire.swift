@@ -168,6 +168,10 @@ nonisolated public enum AnnexVoiceRoute: Sendable, Equatable {
     case reoffer(sessionID: String)
     /// `DELETE /api/v1/mobile/voice/session/{id}`
     case hangUp(sessionID: String)
+    /// `GET /api/v1/mobile/voice/session/{id}/summary`
+    case summary(sessionID: String)
+    /// `GET /api/v1/mobile/voice/session/{id}/transcript?cursor=`
+    case transcript(sessionID: String, cursor: String?)
     /// `GET /api/v1/mobile/voice/catalog`: whether this computer can take a call now (#1061).
     case catalog
     /// The catalog with `?capabilities=provider_reason,group_call`: the provider reason and `availability.group`.
@@ -195,7 +199,7 @@ nonisolated public enum AnnexVoiceRoute: Sendable, Equatable {
         case .start, .groupPrepareAdd, .groupAdd, .groupControl: "POST"
         case .reoffer: "PUT"
         case .hangUp: "DELETE"
-        case .catalog, .catalogWithProviderReason, .groupHosts, .groupSnapshot: "GET"
+        case .summary, .transcript, .catalog, .catalogWithProviderReason, .groupHosts, .groupSnapshot: "GET"
         }
     }
     var path: [String]? {
@@ -205,6 +209,11 @@ nonisolated public enum AnnexVoiceRoute: Sendable, Equatable {
         case .start: return session
         case .reoffer(let id): return Self.validSessionID(id) ? session + [id, "offer"] : nil
         case .hangUp(let id): return Self.validSessionID(id) ? session + [id] : nil
+        case .summary(let id): return Self.validSessionID(id) ? session + [id, "summary"] : nil
+        case .transcript(let id, let cursor):
+            guard Self.validSessionID(id) else { return nil }
+            if let cursor, !Self.validCursor(cursor) { return nil }
+            return session + [id, "transcript"]
         case .catalog, .catalogWithProviderReason: return root + ["catalog"]
         case .groupHosts(let id): return Self.validSessionID(id) ? group + ["hosts"] : nil
         case .groupPrepareAdd: return group + ["prepare-add"]
@@ -215,6 +224,7 @@ nonisolated public enum AnnexVoiceRoute: Sendable, Equatable {
     }
     var query: [URLQueryItem] {
         switch self {
+        case .transcript(_, let cursor?): [URLQueryItem(name: "cursor", value: cursor)]
         case .catalogWithProviderReason: [URLQueryItem(name: "capabilities", value: "provider_reason,group_call")]
         case .groupHosts(let id): [URLQueryItem(name: "sessionId", value: id)]
         default: []
@@ -227,6 +237,9 @@ nonisolated public enum AnnexVoiceRoute: Sendable, Equatable {
     static func validSessionID(_ id: String) -> Bool {
         !id.isEmpty && id.utf8.count <= 256 && id.unicodeScalars.allSatisfy { $0.isASCII && ($0.properties.isAlphabetic || ("0"..."9").contains($0) || "-_.:".unicodeScalars.contains($0)) }
             && id != "." && id != ".."
+    }
+    static func validCursor(_ cursor: String) -> Bool {
+        !cursor.isEmpty && cursor.utf8.count <= 1024 && cursor.utf8.allSatisfy { (33...126).contains($0) }
     }
 }
 
