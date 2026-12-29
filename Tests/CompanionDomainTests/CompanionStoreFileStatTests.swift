@@ -5,7 +5,19 @@ import Testing
 @testable import CompanionDomain
 
 @Suite @MainActor struct CompanionStoreFileStatTests {
-    private func fixture(clock: AnnexClock = .live) async -> (CompanionStore, StatService, CompanionTarget) {
+    /// Single-lease tests hold the reply itself when they need a race. Advance a private
+    /// clock for each batch, yielding once so cancellation can still reach the worker.
+    private static func batchClock() -> AnnexClock {
+        let time = AnnexManualClock()
+        return AnnexClock(now: time.clock.now, sleep: { @concurrent delay in
+            await Task.yield()
+            try Task.checkCancellation()
+            #expect(delay == .milliseconds(150))
+            time.advance(by: delay)
+        }, monotonicNow: time.clock.monotonicNow)
+    }
+
+    private func fixture(clock: AnnexClock = batchClock()) async -> (CompanionStore, StatService, CompanionTarget) {
         let service = StatService()
         let store = CompanionStore(service: service, clock: clock)
         store.apply(.hosts(CompanionPreviewService.hosts(now: .now)))
@@ -87,7 +99,7 @@ import Testing
         if !toolStartsAfterLookup { store.apply(.upsert(target, .tool(tool), sequence: nil)) }
         service.suspended = true
         let mountedRows = Task { await store.requestFileStats([path, other], in: scope) }
-        while service.reply == nil { await Task.yield() }
+        await service.waitForHeldRequest()
         if toolStartsAfterLookup { store.apply(.upsert(target, .tool(tool), sequence: nil)) }
         let mentions: [CompanionTimelineItem] = [.message(.init(id: "retained-row", role: .assistant, text: path + " " + other))]
         // The authoritative replacement omits the tool entirely; no completion is delivered.
@@ -134,7 +146,7 @@ import Testing
         service.suspended = true
         var mountedFinished = false
         let mounted = Task { await store.requestFileStats([path], in: scope); mountedFinished = true }
-        while service.reply == nil { await Task.yield() }
+        await service.waitForHeldRequest()
         #expect(store.confirmedFilePaths(in: scope).isEmpty)
         for wave in 0..<3 {
             for update in 0..<3 {
@@ -182,7 +194,7 @@ import Testing
         service.suspended = true
         var finished = false
         let mounted = Task { await store.requestFileStats([path], in: scope); finished = true }
-        while service.reply == nil { await Task.yield() }
+        await service.waitForHeldRequest()
         for sequence in 1...8 {
             store.apply(.timeline(target, items: [.message(.init(id: "replacement-\(sequence)", role: .assistant, text: path))],
                                   sequence: sequence, reset: true, sessionID: service.sessionID))
@@ -207,7 +219,7 @@ import Testing
         store.apply(.upsert(target, .tool(tool), sequence: nil))
         service.suspended = true
         let mounted = Task { await store.requestFileStats([path], in: scope) }
-        while service.reply == nil { await Task.yield() }
+        await service.waitForHeldRequest()
         tool.output = "Writing is still in progress"
         store.apply(.upsert(target, .tool(tool), sequence: nil))
         service.suspended = false
@@ -228,13 +240,19 @@ import Testing
     func cappedMountedDemandWakesWithoutAnotherGenerationOrRequest(_ cancelBeforeWake: Bool) async throws {
         let time = AnnexManualClock()
         let (store, service, target) = await fixture(clock: time.clock)
+        defer { store.shutdown() }
         let scope = try #require(store.fileStatScope(for: target))
         let path = "cooldown.md"
         service.missingPaths.insert(path)
         for generation in 1...3 {
             store.apply(.timeline(target, items: [], sequence: generation, reset: true, sessionID: service.sessionID))
             let read = Task { await store.requestFileStats([path], in: scope) }
-            await time.waitForSleepers(1); time.advance(by: .milliseconds(150))
+            await time.waitForSleepers(1)
+            time.advance(by: .milliseconds(149))
+            #expect(time.sleeperCount == 1)
+            #expect(service.requests.count == generation - 1)
+            time.advance(by: .milliseconds(1))
+            try #require(time.sleeperCount == 0)
             await read.value
         }
         #expect(service.requests.count == 3)
@@ -250,7 +268,6 @@ import Testing
         #expect(service.requests.count == (cancelBeforeWake ? 3 : 4))
         #expect(store.confirmedFilePaths(in: scope).contains(path) == !cancelBeforeWake)
         #expect(time.sleeperCount == 0)
-        store.shutdown()
     }
 
     @Test func projectedFinalMessageReplacementInvalidatesMissButStreamingAppendDoesNot() async throws {
@@ -282,7 +299,7 @@ import Testing
 
     @Test(arguments: [false, true])
     func toolCompletionDoesNotAbandonAnotherVisibleRowsHeldStat(_ cachedMissing: Bool) async throws {
-        let (store, service, target) = await fixture()
+        let (store, service, target) = await fixture(clock: .live)
         let scope = try #require(store.fileStatScope(for: target))
         let path = "created.md", other = "existing.md"
         var tool = CompanionTool(id: "write", name: "apply_patch", summary: "Create file", output: nil,
@@ -298,7 +315,7 @@ import Testing
         service.suspended = true
         let writingRow = cachedMissing ? nil : Task { await store.requestFileStats([path], in: scope) }
         let unchangedRow = Task { await store.requestFileStats([other], in: scope) }
-        while service.reply == nil { await Task.yield() }
+        await service.waitForHeldRequest()
         #expect(service.requests.last?.contains(other) == true)
         tool.state = .completed
         store.apply(.upsert(target, .tool(tool), sequence: nil))
@@ -319,7 +336,7 @@ import Testing
         store.apply(.upsert(target, .tool(tool), sequence: nil))
         service.suspended = true
         let earlier = Task { await store.requestFileStats(["sample.md"], in: scope) }
-        while service.reply == nil { await Task.yield() }
+        await service.waitForHeldRequest()
         tool.state = .completed
         store.apply(.upsert(target, .tool(tool), sequence: nil))
         service.suspended = false
@@ -369,7 +386,7 @@ import Testing
         #expect(store.confirmedFilePaths(in: old) == ["sample.md"])
         service.suspended = true
         let pending = Task { await store.requestFileStats(["late.md"], in: old) }
-        while service.reply == nil { await Task.yield() }
+        await service.waitForHeldRequest()
         switch change {
         case "removal":
             let hosts = store.hosts
@@ -412,12 +429,12 @@ import Testing
     }
 
     @Test func simultaneousRowsShareABatchAndOneCancellationKeepsTheOtherLease() async throws {
-        let (store, service, target) = await fixture()
+        let (store, service, target) = await fixture(clock: .live)
         service.suspended = true
         let scope = try #require(store.fileStatScope(for: target))
         let first = Task { await store.requestFileStats(["aa.md", "bb.md"], in: scope) }
         let second = Task { await store.requestFileStats(["bb.md", "cc.md"], in: scope) }
-        while service.reply == nil { await Task.yield() }
+        await service.waitForHeldRequest()
         #expect(service.requests.count == 1)
         #expect(Set(service.requests[0]) == ["aa.md", "bb.md", "cc.md"])
         first.cancel()
@@ -466,7 +483,7 @@ import Testing
         service.suspended = true
         let scope = try #require(store.fileStatScope(for: target))
         let request = Task { await store.requestFileStats(["sample.md"], in: scope) }
-        while service.reply == nil { await Task.yield() }
+        await service.waitForHeldRequest()
         request.cancel()
         // Deliberately non-cooperative transport: cancellation must still reject this result.
         service.reply?.resume(returning: ["sample.md"]); service.reply = nil
@@ -487,10 +504,21 @@ import Testing
     var suspended = false
     var missingPaths = Set<String>()
     var reply: CheckedContinuation<Set<String>, Never>?
+    // The first suspended request can arrive before or after the test starts waiting for it.
+    private var waiter: CheckedContinuation<Void, Never>?
+    func waitForHeldRequest() async {
+        if reply == nil { await withCheckedContinuation { waiter = $0 } }
+    }
     func history(for target: CompanionTarget) async throws -> CompanionHistory { .init(items: items, sessionID: sessionID, fileLinkRules: rules) }
     func statFiles(_ paths: [String], target: CompanionTarget) async throws -> Set<String> {
         requests.append(paths)
-        if suspended { return await withCheckedContinuation { reply = $0 } }
+        if suspended {
+            return await withCheckedContinuation {
+                reply = $0
+                waiter?.resume()
+                waiter = nil
+            }
+        }
         return Set(paths.filter { $0 != "missing.md" && !missingPaths.contains($0) })
     }
 }
