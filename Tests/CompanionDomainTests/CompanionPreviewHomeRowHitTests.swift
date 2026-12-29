@@ -11,7 +11,8 @@ import Testing
         store.apply(.hosts(hosts))
         func home() -> CompanionHomeLayout {
             CompanionHomeLayout.build(store.projectEntries, sort: .recent, customOrder: [],
-                                      shared: store.sharedProjectState, projectActivity: store.lastActivity(for:),
+                                      shared: store.sharedProjectState,
+                                      projectActivity: { store.sharedProjectState($0)?.lastActivity },
                                       agentActivity: store.lastActivity(of:))
         }
 

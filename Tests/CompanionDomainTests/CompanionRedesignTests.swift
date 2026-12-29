@@ -184,6 +184,54 @@ struct CompanionThemeTests {
         #expect(store.attentionItems().first?.kind == .question(question))
     }
 
+    @Test func searchRanksPriorityBeforeRecencyAndKeepsCatalogTies() {
+        let early = Date(timeIntervalSince1970: 10), late = Date(timeIntervalSince1970: 20)
+        var first = agent("first", .working), second = agent("second", .sleeping)
+        var failed = agent("failed", .failed), approval = agent("approval", .approval)
+        first.lastActivity = late
+        second.lastActivity = late
+        failed.lastActivity = early
+        approval.lastActivity = early
+        let undated = agent("undated", .idle), waiting = agent("waiting", .waiting)
+        let store = store([undated, first, waiting, failed, second, approval])
+        defer { store.stop() }
+        func names() -> [String] { store.agentsNeedsYouFirst().map(\.name) }
+        #expect(names() == ["failed", "approval", "waiting", "first", "second", "undated"])
+        store.apply(.upsert(waiting.id, .message(.init(id: "reply", role: .assistant, text: "Ready", timestamp: late)), sequence: 1))
+        store.apply(.upsert(first.id, .message(.init(id: "stale", role: .assistant, text: "Earlier", timestamp: early)), sequence: 1))
+        #expect(names() == ["waiting", "failed", "approval", "first", "second", "undated"])
+    }
+
+    @Test func searchKeepsTheFirstDateForDuplicateTargetsEvenWhenAbsent() {
+        let original = agent("same", .working)
+        var duplicate = original, dated = agent("dated", .idle)
+        duplicate.name = "copy"
+        dated.lastActivity = Date(timeIntervalSince1970: 10)
+        duplicate.lastActivity = Date(timeIntervalSince1970: 20)
+        let store = store([original, dated, duplicate])
+        defer { store.stop() }
+        #expect(store.agentsNeedsYouFirst().map(\.name) == ["dated", "same", "copy"])
+    }
+
+    @Test func recentKeepsAdjacentDatesDistinctAndReadsEachRowOnce() {
+        let earlier = Date(timeIntervalSinceReferenceDate: 1)
+        let later = Date(timeIntervalSinceReferenceDate: TimeInterval(1).nextUp)
+        let agents = ["first", "second", "latest", "unknown"].map { agent($0, .idle) }
+        var visits: [String] = []
+        func ordered(_ rows: [CompanionAgent]) -> [CompanionAgent] {
+            CompanionAgentOrdering.ordered(rows, sort: .recent) { row in
+                visits.append(row.name)
+                return row.name == "unknown" ? nil : row.name == "latest" ? later : earlier
+            }
+        }
+        let recent = ordered(agents)
+        #expect(recent.map(\.name) == ["latest", "first", "second", "unknown"])
+        #expect(visits == agents.map(\.name))
+        visits.removeAll()
+        #expect(ordered(recent) == recent)
+        #expect(visits == recent.map(\.name))
+    }
+
     @Test func needsYouAgentsListFirst() {
         let working = agent("working", .working), asking = agent("asking", .waiting)
         #expect(store([working, asking]).agentsNeedsYouFirst().map(\.name) == ["asking", "working"])
