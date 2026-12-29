@@ -4,6 +4,9 @@ import Testing
 @testable import ClubhouseTransport
 @testable import CompanionDomain
 
+/// A running agent is only working when its detail says so.
+private let workingDetail: AnnexJSON = .object(["state": .string("working")])
+
 private actor LiveTestTransport: AnnexTransporting {
     private var continuation: AsyncThrowingStream<AnnexTransportEvent, Error>.Continuation?
     private(set) var subscriptionCount = 0
@@ -284,9 +287,10 @@ private actor LiveTestTransport: AnnexTransporting {
         while ContinuousClock.now - started < interval * 5 || events < 20 {
             let status = events.isMultiple(of: 2) ? "idle" : "running"
             // The desktop's catalog says what its events say, so a safety pass reads the same status.
-            await transport.setCatalogAgent(.object(["id": .string("agent"), "name": .string("Agent"), "status": .string(status)]))
+            let detail: AnnexJSON = status == "idle" ? .null : workingDetail
+            await transport.setCatalogAgent(.object(["id": .string("agent"), "name": .string("Agent"), "status": .string(status), "detailedStatus": detail]))
             await transport.emit(.message(.init(type: "agent:status", payload: .object([
-                "id": .string("agent"), "status": .string(status)]))))
+                "id": .string("agent"), "status": .string(status), "detailedStatus": detail]))))
             try await waitUntil { store.agent(for: target)?.status == (status == "idle" ? .idle : .working) }
             events += 1
             try await Task.sleep(for: .milliseconds(5))
@@ -316,9 +320,10 @@ private actor LiveTestTransport: AnnexTransporting {
         while ContinuousClock.now - started < .seconds(2) || events < 20 {
             let status = events.isMultiple(of: 2) ? "idle" : "running"
             // The desktop's catalog says what its events say, so a safety pass reads the same status.
-            await transport.setCatalogAgent(.object(["id": .string("agent"), "name": .string("Agent"), "status": .string(status)]))
+            let detail: AnnexJSON = status == "idle" ? .null : workingDetail
+            await transport.setCatalogAgent(.object(["id": .string("agent"), "name": .string("Agent"), "status": .string(status), "detailedStatus": detail]))
             await transport.emit(.message(.init(type: "agent:status", payload: .object([
-                "id": .string("agent"), "status": .string(status)]))))
+                "id": .string("agent"), "status": .string(status), "detailedStatus": detail]))))
             try await waitUntil { store.agent(for: target)?.status == (status == "idle" ? .idle : .working) }
             events += 1
             try await Task.sleep(for: .milliseconds(10))
@@ -361,7 +366,8 @@ private actor LiveTestTransport: AnnexTransporting {
         await transport.emit(.message(.init(type: "agent:deleted", payload: .object(["id": .string("gone")]))))
         try await waitUntil { await transport.agentsReads > beforeStructural }
         let afterStructural = await transport.agentsReads
-        await transport.emit(.message(.init(type: "agent:status", payload: .object(["id": .string("agent"), "status": .string("running")]))))
+        await transport.emit(.message(.init(type: "agent:status", payload: .object([
+            "id": .string("agent"), "status": .string("running"), "detailedStatus": workingDetail]))))
         try await waitUntil { store.agent(for: target)?.status == .working && manual.sleeperCount == 1 }
         // Past the cancelled refresh's due time, still short of one interval after the structural pass.
         manual.advance(by: .milliseconds(9_900))
@@ -444,7 +450,7 @@ private actor LiveTestTransport: AnnexTransporting {
             expected[id] = CompanionChatProjector.status(status, detailed: detail)
             try await Task.sleep(for: .milliseconds(3))
         }
-        try await waitForEventsToApply(transport, store, catalog: ids.map { rows[$0]! } + [row("fence", "running", nil)])
+        try await waitForEventsToApply(transport, store, catalog: ids.map { rows[$0]! } + [row("fence", "running", workingDetail)])
         if readMilliseconds > 0 {
             // Let every pass the sequence started finish and apply: none may put back an older row.
             var quiet = 0, lastReads = -1
@@ -459,7 +465,7 @@ private actor LiveTestTransport: AnnexTransporting {
         for (id, status) in expected {
             #expect(updated.allAgents.first { $0.id.agentID == id }?.status == status, "seed \(seed) \(id)")
         }
-        let catalog = ids.map { rows[$0]! } + [row("fence", "running", nil)]
+        let catalog = ids.map { rows[$0]! } + [row("fence", "running", workingDetail)]
         let refreshed = try await fullRefresh(transport, store, rows: catalog)
         #expect(updated.allAgents == refreshed, "seed \(seed): the whole row matches a full refresh")
     }
@@ -468,13 +474,14 @@ private actor LiveTestTransport: AnnexTransporting {
     /// the older status back: the newer event's fields are re-applied on top.
     @Test func aReadInFlightDoesNotRevertANewerStatus() async throws {
         let transport = LiveTestTransport()
-        await transport.setCatalogAgent(.object(["id": .string("agent"), "name": .string("Agent"), "status": .string("running")]))
+        await transport.setCatalogAgent(.object(["id": .string("agent"), "name": .string("Agent"), "status": .string("running"),
+                                                 "detailedStatus": workingDetail]))
         let (service, store) = try await setup(transport)
         defer { store.stop(); service.remove(hostID: target.hostID) }
         service.statusRefreshInterval = .seconds(600)
         try await waitUntil { store.hosts.first?.connection == .connected && store.agent(for: target)?.status == .working }
         await transport.holdAgentsReads()
-        // A structural event's refresh starts and holds, with the catalog still saying plain running.
+        // A structural event's refresh starts and holds, with the catalog still saying working.
         await transport.emit(.message(.init(type: "agent:deleted", payload: .object(["id": .string("gone")]))))
         try await waitUntil { await transport.agentsWaiting }
         await transport.emit(.message(.init(type: "agent:status", payload: .object([
@@ -493,7 +500,7 @@ private actor LiveTestTransport: AnnexTransporting {
     @Test func aReadOnlyTerminalAgentsStatusEventsShowAtOnce() async throws {
         let transport = LiveTestTransport()
         await transport.setCatalogAgent(.object(["id": .string("agent"), "name": .string("Agent"), "status": .string("running"),
-                                                 "executionMode": .string("headless")]))
+                                                 "executionMode": .string("headless"), "detailedStatus": workingDetail]))
         await transport.setHistory(.object(["sessionId": .null, "state": .string("sleeping"), "readOnly": .bool(true), "canStart": .bool(false)]))
         let (service, store) = try await setup(transport)
         defer { store.stop(); service.remove(hostID: target.hostID) }
@@ -527,7 +534,7 @@ private actor LiveTestTransport: AnnexTransporting {
         await transport.emit(.message(.init(type: "agent:spawned", payload: .object([
             "id": .string("quick-1"), "kind": .string("quick"), "projectId": .string("project"), "name": .string("Quick"),
             "status": .string("running")]))))
-        try await waitUntil { store.agent(for: quick)?.status == .working }
+        try await waitUntil { store.agent(for: quick)?.status == .idle }
         try await Task.sleep(for: .milliseconds(50))
         let reads = await transport.agentsReads
         await transport.emit(.message(.init(type: "agent:status", payload: .object([
@@ -593,11 +600,11 @@ private actor LiveTestTransport: AnnexTransporting {
             }
             try await Task.sleep(for: .milliseconds(3))
         }
-        try await waitForEventsToApply(transport, store, catalog: durable.map { rows[$0]! } + [row("fence", "running", nil)])
+        try await waitForEventsToApply(transport, store, catalog: durable.map { rows[$0]! } + [row("fence", "running", workingDetail)])
         let updated = try #require(store.hosts.first)
         await transport.releaseAgentsReads()
         try await waitUntil { await transport.agentsWaiting == false }
-        let catalog = durable.map { rows[$0]! } + [row("fence", "running", nil)]
+        let catalog = durable.map { rows[$0]! } + [row("fence", "running", workingDetail)]
         let refreshed = try await fullRefresh(transport, store, rows: catalog)
         func statuses(_ agents: [CompanionAgent]) -> [String: CompanionAgentStatus] {
             Dictionary(uniqueKeysWithValues: agents.map { ($0.id.agentID, $0.status) })
@@ -620,7 +627,7 @@ private actor LiveTestTransport: AnnexTransporting {
     private func waitForEventsToApply(_ transport: LiveTestTransport, _ store: CompanionStore, catalog: [AnnexJSON]) async throws {
         await transport.setCatalogAgents(catalog)
         await transport.emit(.message(.init(type: "agent:status", payload: .object([
-            "id": .string("fence"), "status": .string("running")]))))
+            "id": .string("fence"), "status": .string("running"), "detailedStatus": workingDetail]))))
         // `row` gives the fence a fixed last activity, which this event leaves alone.
         try await waitUntil { store.hosts.first?.allAgents.first { $0.id.agentID == "fence" }?.status == .working }
     }
@@ -656,7 +663,7 @@ private actor LiveTestTransport: AnnexTransporting {
         await transport.emit(.message(.init(type: "agent:spawned", payload: .object([
             "id": .string("quick-1"), "kind": .string("quick"), "projectId": .string("project"), "name": .string("Quick"),
             "status": .string("running")]))))
-        try await waitUntil { store.agent(for: quick)?.status == .working }
+        try await waitUntil { store.agent(for: quick)?.status == .idle }
         try await Task.sleep(for: .milliseconds(50))
         service.statusRefreshInterval = .seconds(600)
         await transport.holdAgentsReads()

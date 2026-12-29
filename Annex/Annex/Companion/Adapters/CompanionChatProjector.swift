@@ -106,6 +106,9 @@ nonisolated struct CompanionChatProjector {
         if case .array? = snapshot["slashCommands"] { slashCommands = CompanionSlashCommand.list(snapshot["slashCommands"]) }
         applyQueueSnapshot(snapshot)
         status = Self.status(snapshot["state"]?.string)
+        // A settled turn keeps no start time, and nothing is still streaming into it.
+        if status != .working && status != .approval && status != .waiting { turnStartedAt = nil }
+        if status != .working { finishStreams() }
     }
 
     /// Replays every event loaded so far from a saved session, also off the main thread: each earlier page replays them all.
@@ -622,6 +625,7 @@ nonisolated struct CompanionChatProjector {
     /// The desktop reports chat agents as `running` for their whole session; what they're doing is in
     /// `detailedStatus.state` (`idle`, `working`, `needs_permission`, `tool_error`). Follows the desktop's
     /// `agentDot` (`agent-status.tsx`): an error or failed tool first, then a pending prompt, then the lifecycle.
+    /// Awake is not busy: without a detailed status that says it's working, a running agent is idle.
     static func status(_ value: String?, detailed: AnnexJSON?) -> CompanionAgentStatus {
         let lifecycle = status(value)
         let state = detailed?["state"]?.string
@@ -629,6 +633,7 @@ nonisolated struct CompanionChatProjector {
         if lifecycle == .failed || state == "tool_error" { return .failed }
         // An asleep or finished agent asks nothing: a permission request left in the payload is from before it stopped.
         if [.sleeping, .stopped, .completed].contains(lifecycle) { return lifecycle }
+        if state == "waiting_input" { return .waiting }
         if state == "needs_permission" {
             // The desktop's exact rule (`chat-agent-status.ts`): a permission for `docs/questions.md` is not a question.
             let isQuestion = message == "Has a question" || detailed?["toolName"]?.string == "AskUserQuestion"
@@ -636,7 +641,7 @@ nonisolated struct CompanionChatProjector {
         }
         guard lifecycle == .working else { return lifecycle }
         // "Thinking" is the desktop's mid-turn idle (`isMidTurn`): still working.
-        return state == "idle" && message != "Thinking" ? .idle : .working
+        return state == "working" || (state == "idle" && message == "Thinking") ? .working : .idle
     }
     /// A `permission_request` event as an approval. Also read for Dispatcher helpers, whose oldest waiting request
     /// arrives in `agentState` rather than a chat (no session or sequence there, so no event reference).

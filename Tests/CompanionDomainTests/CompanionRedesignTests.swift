@@ -385,7 +385,7 @@ struct CompanionWireGroundingTests {
         #expect(CompanionChatProjector.status("running", detailed: permission) == .approval)
         #expect(CompanionChatProjector.status("running", detailed: question) == .waiting)
         #expect(CompanionChatProjector.status("running", detailed: .object(["state": .string("tool_error")])) == .failed)
-        #expect(CompanionChatProjector.status("running", detailed: nil) == .working)
+        #expect(CompanionChatProjector.status("running", detailed: nil) == .idle)
         #expect(CompanionChatProjector.status("sleeping", detailed: idle) == .sleeping)
         // A permission request left over from before the agent stopped can't make it look like it needs you.
         #expect(CompanionChatProjector.status("sleeping", detailed: permission) == .sleeping)

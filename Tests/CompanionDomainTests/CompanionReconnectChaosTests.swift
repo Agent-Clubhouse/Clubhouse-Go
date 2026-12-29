@@ -95,7 +95,7 @@ extension LiveServiceHarness {
         try await waitForPause("agentState", on: h.transport)
         let events = h.service.events()
         await h.transport.emit(.message(.init(type: "agent:status", payload: .object([
-            "id": .string("agent"), "status": .string("running")
+            "id": .string("agent"), "status": .string("running"), "detailedStatus": .object(["state": .string("working")])
         ]), seq: 101)))
         for await event in events {
             if case .hosts(let hosts) = event, hosts.first?.agent(for: h.target)?.status == .working { break }

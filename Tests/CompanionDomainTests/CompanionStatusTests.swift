@@ -29,6 +29,33 @@ struct CompanionStatusTests {
         #expect(CompanionChatProjector.status("running", detailed: detailed(state, message: message)) == expected)
     }
 
+    @Test func aRunningAgentWithNoDetailIsIdle() {
+        #expect(CompanionChatProjector.status("running", detailed: nil) == .idle)
+        #expect(CompanionChatProjector.status("running", detailed: .null) == .idle)
+    }
+
+    @Test func waitingForInputIsAQuestion() {
+        #expect(CompanionChatProjector.status("running", detailed: detailed("waiting_input", message: "Waiting")) == .waiting)
+    }
+
+    @Test func aSnapshotSettledIdleEndsTheTurnAndItsStream() async throws {
+        func event(_ seq: Int64, _ type: String, _ data: [String: AnnexJSON] = [:]) -> AnnexJSON {
+            .object(["sessionId": .string("s"), "seq": .integer(seq), "type": .string(type),
+                     "ts": .integer(1_760_000_000_000), "data": .object(data)])
+        }
+        let projected = await CompanionChatProjector.replaying(.object([
+            "sessionId": .string("s"), "state": .string("idle"),
+            "events": .array([event(1, "turn_started"),
+                              event(2, "agent_message_chunk", ["messageId": .string("m"), "text": .string("Hi")])]),
+        ]))
+        #expect(projected.status == .idle)
+        #expect(projected.turnStartedAt == nil)
+        let message = try #require(projected.items.compactMap { item -> CompanionMessage? in
+            if case .message(let message) = item { message } else { nil }
+        }.first)
+        #expect(!message.isStreaming)
+    }
+
     @Test func askUserQuestionPermissionIsAQuestion() {
         let status = CompanionChatProjector.status("running", detailed: detailed("needs_permission", message: "Needs permission", toolName: "AskUserQuestion"))
         #expect(status == .waiting)
@@ -45,7 +72,7 @@ struct CompanionStatusTests {
 
     // Every desktop `AgentStatus`, with no detailed status.
     @Test(arguments: [
-        ("running", CompanionStatusDot.working),
+        ("running", CompanionStatusDot.done),
         ("sleeping", .sleeping),
         ("waking", .starting),
         ("creating", .starting),

@@ -41,8 +41,10 @@ import Testing
     nonisolated private static func projectPatch(_ sequence: Int64, _ id: String, _ row: AnnexJSON?) -> AnnexEnvelope {
         .init(type: "project:updated", payload: .object(["patchVersion": .integer(1), "projectId": .string(id), "project": row ?? .null, "deleted": .bool(row == nil)]), seq: sequence)
     }
-    nonisolated private static func status(_ sequence: Int64, _ id: String, _ status: String) -> AnnexEnvelope {
-        .init(type: "agent:status", payload: .object(["id": .string(id), "status": .string(status)]), seq: sequence)
+    nonisolated private static func status(_ sequence: Int64, _ id: String, _ status: String, detail: String? = nil) -> AnnexEnvelope {
+        var payload: [String: AnnexJSON] = ["id": .string(id), "status": .string(status)]
+        if let detail { payload["detailedStatus"] = .object(["state": .string(detail)]) }
+        return .init(type: "agent:status", payload: .object(payload), seq: sequence)
     }
 
     private func start(_ first: AnnexEnvelope = Self.tier1(), configure: (ScriptedAnnexTransport) async -> Void = { _ in },
@@ -95,7 +97,7 @@ import Testing
         try await h.waitUntil { names(h) == ["again"] }
         #expect(await h.transport.resumePoints == [nil])
         #expect(h.host?.hasLoadedCatalog == false)
-        await send(h, Self.status(102, "agent", "idle"), Self.tier2(id: "snap-2"), Self.status(103, "agent", "running"))
+        await send(h, Self.status(102, "agent", "idle"), Self.tier2(id: "snap-2"), Self.status(103, "agent", "running", detail: "working"))
         try await whole(h)
         try await h.waitUntil { agent(h, "agent")?.status == .working }
         for _ in 0..<5 { await Task.yield() } // its place is noted just after

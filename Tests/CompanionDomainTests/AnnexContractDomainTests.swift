@@ -140,7 +140,7 @@ final class ContractTransport: AnnexTransporting, @unchecked Sendable {
         #expect(planner.detail?.state == "needs_permission")
         #expect(planner.orchestration?.orchestrate == true && planner.orchestration?.maxHelpers == 3 && planner.orchestration?.sources["maxHelpers"] == .agent)
         let quick = try #require(app.agents.first { $0.id.agentID == "quick_1" })
-        #expect(quick.isQuick && quick.color == "gray" && quick.subtitle == "Fix the flaky test" && quick.status == .working)
+        #expect(quick.isQuick && quick.color == "gray" && quick.subtitle == "Fix the flaky test" && quick.status == .idle)
         #expect(quick.parentAgentID == nil, "Quick-agent parent metadata is a different payload, not durable helper identity")
         let helper = try #require(app.agents.first { $0.id.agentID == "durable_docs" })
         #expect(helper.parentAgentID == "durable_chat")
