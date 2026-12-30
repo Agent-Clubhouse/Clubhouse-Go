@@ -212,4 +212,51 @@ import Testing
         #expect(throws: AnnexTransportError.self) { try A.Operation.list(cursor: "abc").reply(list) }
         #expect(throws: AnnexTransportError.self) { try A.Operation.get("a").reply(list) }
     }
+
+    private func summary(_ id: String, created: Int64, updated: Int64? = nil) -> A.Summary {
+        .init(artifactId: id, agentId: "a", projectId: "p", title: id, versions: [1], latestVersion: 1,
+              latest: .init(version: 1, title: id, createdAt: created, bytes: 1, fileCount: 1, entryFile: "index.html", digest: digest),
+              updatedAt: updated)
+    }
+
+    @Test func updatedAtIsOptionalOnTheWire() throws {
+        func listing(_ extra: String) -> Data {
+            Data(#"{"version":1,"artifacts":[{"artifactId":"one","agentId":"a","projectId":"p","title":"One","versions":[1],"latestVersion":1,\#(extra)"latest":{"version":1,"title":"One","createdAt":50,"bytes":3,"fileCount":1,"entryFile":"index.html","digest":"\#(digest)"}}]}"#.utf8)
+        }
+        let v1 = try #require(A.list(from: listing(""), agentID: nil, projectID: nil).first)
+        #expect(v1.updatedAt == nil && v1.lastEditedAt == 50)
+        let null = try #require(A.list(from: listing(#""updatedAt":null,"#), agentID: nil, projectID: nil).first)
+        #expect(null == v1)
+        let edited = try #require(A.list(from: listing(#""updatedAt":90,"#), agentID: nil, projectID: nil).first)
+        #expect(edited.updatedAt == 90 && edited.lastEditedAt == 90)
+        // An edit time older than the newest version doesn't push the artifact down.
+        #expect(summary("x", created: 50, updated: 10).lastEditedAt == 50)
+    }
+
+    @Test func mostRecentlyEditedFirstIsDeterministic() {
+        let items = [summary("d", created: 10), summary("c", created: 20, updated: 40), summary("b", created: 40),
+                     summary("a", created: 20, updated: 40), summary("e", created: 5, updated: 90)]
+        let expected = ["e", "b", "a", "c", "d"]
+        #expect(A.Summary.mostRecentlyEditedFirst(items).map(\.id) == expected)
+        #expect(A.Summary.mostRecentlyEditedFirst(items.reversed()).map(\.id) == expected)
+    }
+
+    @Test func worksheetEditsMoveAnArtifactUpAndSurviveAV1Refresh() throws {
+        let items = [summary("a", created: 30), summary("b", created: 20), summary("c", created: 10)]
+        func change(_ id: String, _ action: String) throws -> A.Change {
+            try #require(A.Change.decode(.object([
+                "action": .string(action), "artifactId": .string(id), "agentId": .string("a"), "projectId": .string("p"), "title": .string(id),
+                "version": .integer(1), "latestVersion": .integer(1), "versions": .array([.integer(1)]), "digest": .string(digest),
+                "bytes": .integer(1), "fileCount": .integer(1), "createdAt": .integer(1), "dataRevision": .integer(1), "clearGeneration": .integer(0)])))
+        }
+        let edited = A.Summary.applying(try change("c", "data"), to: items)
+        #expect(edited.map(\.id) == ["c", "a", "b"])
+        #expect(A.Summary.applying(try change("b", "cleared"), to: edited).map(\.id) == ["b", "c", "a"])
+        #expect(A.Summary.applying(try change("other", "data"), to: items) == items)
+        #expect(A.Summary.applying(try change("c", "published"), to: items) == items)
+        #expect(A.Summary.refreshing(edited, with: items).map(\.id) == ["c", "a", "b"])
+        // A time the desktop reports wins over the local one.
+        let fresh = [summary("a", created: 30), summary("c", created: 10, updated: 15)]
+        #expect(A.Summary.refreshing(edited, with: fresh).map(\.id) == ["a", "c"])
+    }
 }

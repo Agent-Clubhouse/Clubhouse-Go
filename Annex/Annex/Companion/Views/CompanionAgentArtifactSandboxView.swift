@@ -10,6 +10,11 @@ import ClubhouseTransport
     var capture: UUID?
     var captured: @MainActor (UUID, Data?) -> Void = { _, _ in }
     var zoomReset = 0
+    /// While on, a tap reports what is under it instead of reaching the page. Scrolling and zooming still work.
+    var commenting = false
+    /// Shows where the open draft points.
+    var marksObservation = false
+    var observed: @MainActor (CompanionArtifactAnchor) -> Void = { _ in }
     var changes: @MainActor () -> AsyncStream<AnnexAgentArtifact.Change>? = { nil }
     var ready: @MainActor () -> Void = {}
     var zoomed: @MainActor (Bool) -> Void = { _ in }
@@ -26,6 +31,7 @@ import ClubhouseTransport
             view.scrollView.setZoomScale(owner.initialScale, animated: true)
         }
         if let capture { owner.capture(capture) }
+        owner.setCommenting(commenting, marks: marksObservation)
     }
     static func dismantleUIView(_ view: WKWebView, coordinator: Coordinator) { coordinator.retire() }
 
@@ -108,6 +114,11 @@ import ClubhouseTransport
         private var watchdog: Task<Void, Never>?
         private var zoomTask: Task<Void, Never>?
         private var events: Task<Void, Never>?
+        private var observation: Task<Void, Never>?
+        private var observationID: UUID?
+        private var commentSurface: UIView?
+        private var commentMarker: UIImageView?
+        private var markedPoint = CGPoint.zero
         var pending: [UUID: Task<Void, Never>] = [:]
         var lastZoomReset: Int
         var initialScale: CGFloat = 1
@@ -236,6 +247,7 @@ import ClubhouseTransport
         func webViewWebContentProcessDidTerminate(_ view: WKWebView) { fail() }
         func scrollViewDidZoom(_ scrollView: UIScrollView) {
             guard loaded, !retired else { return }
+            placeMarker()
             zoomTask?.cancel()
             let zoomed = scrollView.zoomScale > initialScale + 0.01
             zoomTask = Task { [weak self] in
@@ -252,6 +264,79 @@ import ClubhouseTransport
                 guard let self, !retired else { return }
                 page.captured(id, image?.pngData())
             }
+        }
+
+        /// The tap surface is a plain native view above the page inside its scroll view. The page never sees these touches,
+        /// and nothing is added to either script world while comment mode is on.
+        func setCommenting(_ commenting: Bool, marks: Bool) {
+            guard !retired, let scroll = webView?.scrollView else { return }
+            if commenting, commentSurface == nil {
+                let surface = UIView(frame: CGRect(x: -10_000, y: -10_000, width: 200_000, height: 1_000_000))
+                surface.addGestureRecognizer(UITapGestureRecognizer(target: self, action: #selector(commentTap)))
+                scroll.addSubview(surface)
+                commentSurface = surface
+            } else if !commenting, let surface = commentSurface {
+                surface.removeFromSuperview()
+                commentSurface = nil
+                cancelObservation()
+            }
+            if !marks { commentMarker?.removeFromSuperview(); commentMarker = nil }
+        }
+
+        @objc private func commentTap(_ tap: UITapGestureRecognizer) {
+            guard let scroll = webView?.scrollView, scroll.zoomScale > 0 else { return }
+            let point = tap.location(in: scroll)
+            observe(CGPoint(x: point.x / scroll.zoomScale, y: point.y / scroll.zoomScale))
+        }
+
+        /// Reports the element at a document point, or the point itself when the page has nothing there or doesn't answer.
+        func observe(_ page: CGPoint) {
+            guard !retired, loaded, let webView else { return }
+            cancelObservation()
+            let id = UUID()
+            observationID = id
+            markedPoint = page
+            showMarker()
+            let scroll = webView.scrollView
+            let fallback = CompanionArtifactAnchor.viewportPoint(x: page.x - scroll.contentOffset.x / scroll.zoomScale,
+                                                                 y: page.y - scroll.contentOffset.y / scroll.zoomScale)
+            webView.callAsyncJavaScript(CompanionAgentArtifactPolicy.anchorObservation,
+                                        arguments: ["pageX": Double(page.x), "pageY": Double(page.y)],
+                                        in: nil, in: .defaultClient) { [weak self] result in
+                let value = try? result.get()
+                self?.report(CompanionArtifactAnchor(observation: value) ?? fallback, for: id)
+            }
+            // A page stuck in its own script can't answer. The comment still opens.
+            observation = Task { [weak self] in
+                do { try await Task.sleep(for: .seconds(1.5)) } catch { return }
+                self?.report(fallback, for: id)
+            }
+        }
+        private func report(_ anchor: CompanionArtifactAnchor, for id: UUID) {
+            guard !retired, observationID == id else { return }
+            cancelObservation()
+            page.observed(anchor)
+        }
+        private func cancelObservation() {
+            observationID = nil
+            observation?.cancel()
+            observation = nil
+        }
+
+        private func showMarker() {
+            guard let commentSurface else { return }
+            let marker = commentMarker ?? UIImageView(image: UIImage(systemName: "mappin.circle.fill")?
+                .withConfiguration(UIImage.SymbolConfiguration(paletteColors: [.white, .tintColor])
+                    .applying(UIImage.SymbolConfiguration(pointSize: 26))))
+            if marker.superview !== commentSurface { commentSurface.addSubview(marker) }
+            marker.isAccessibilityElement = false
+            commentMarker = marker
+            placeMarker()
+        }
+        private func placeMarker() {
+            guard let commentSurface, let commentMarker, let scale = webView?.scrollView.zoomScale else { return }
+            commentMarker.center = CGPoint(x: markedPoint.x * scale - commentSurface.frame.minX,
+                                           y: markedPoint.y * scale - commentSurface.frame.minY)
         }
 
         func notify(_ revision: Int) {
@@ -277,6 +362,10 @@ import ClubhouseTransport
             setup?.cancel()
             watchdog?.cancel()
             zoomTask?.cancel()
+            cancelObservation()
+            commentSurface?.removeFromSuperview()
+            commentSurface = nil
+            commentMarker = nil
             for task in pending.values { task.cancel() }
             pending.removeAll()
             webView?.configuration.userContentController.removeScriptMessageHandler(forName: "worksheet", contentWorld: .page)

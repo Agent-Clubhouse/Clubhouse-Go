@@ -9,6 +9,32 @@ import ClubhouseTransport
     private var sheets: [String: Sheet] = [:]
     private var editions = ["tides": 2, "orbit": 1]
     var schedulesPublication = true
+    /// When each version was published, and each artifact's last edit of any kind. Tide Almanac is the newer one.
+    private var published: [String: [Int: Int64]] = [
+        "tides": [1: Self.epoch + 60_000, 2: Self.epoch + 180_000], "orbit": [1: Self.epoch + 120_000]
+    ]
+    private var edited: [String: Int64] = [:]
+    private var clock = Self.epoch + 600_000
+    static let epoch: Int64 = 1_798_261_000_000
+
+    private mutating func tick() -> Int64 {
+        clock += 60_000
+        return clock
+    }
+
+    /// Comments show their age, so they use the real time, and never repeat one.
+    private var lastComment: Int64 = 0
+    private mutating func commentTime() -> Int64 {
+        lastComment = max(lastComment + 1, Int64(Date().timeIntervalSince1970 * 1000))
+        return lastComment
+    }
+
+    // Comments, all in memory.
+    private var threads: [String: [CompanionArtifactThread]] = [:]
+    var commentObservers: [UUID: AsyncStream<String>.Continuation] = [:]
+    var supportsComments = true
+    /// Tests and the failure preview: how many posts to refuse before one works.
+    var failingPosts = 0
 
     func scope(_ target: CompanionTarget) -> CompanionAgentArtifactScope? {
         guard target == CompanionPreviewService.target else { return nil }
@@ -72,7 +98,8 @@ import ClubhouseTransport
         ]
     }
 
-    static func manifest(id: String, version: Int, files: [String: Data], revision: Int64 = 0, generation: Int64 = 0) throws -> A.Manifest {
+    static func manifest(id: String, version: Int, files: [String: Data], revision: Int64 = 0, generation: Int64 = 0,
+                         createdAt: Int64 = epoch) throws -> A.Manifest {
         let entries: [AnnexJSON] = try files.keys.sorted().map { name in
             guard let type = A.mimeType(name), let data = files[name] else { throw AnnexTransportError.invalidEndpoint }
             return .object(["name": .string(name), "contentType": .string(type), "bytes": .integer(Int64(data.count)),
@@ -83,7 +110,7 @@ import ClubhouseTransport
         let json: AnnexJSON = .object([
             "artifactId": .string(id), "agentId": .string(target.agentID), "projectId": .string(target.projectID),
             "title": .string(id == "orbit" ? "Orbit Studio" : "Tide Almanac"), "version": .integer(Int64(version)),
-            "createdAt": .integer(1_798_261_000_000), "entryFile": .string(A.entry), "digest": .string(digest),
+            "createdAt": .integer(createdAt), "entryFile": .string(A.entry), "digest": .string(digest),
             "bytes": .integer(Int64(files.values.reduce(0) { $0 + $1.count })), "entries": .array(entries),
             "dataRevision": .integer(revision), "clearGeneration": .integer(generation)
         ])
@@ -93,7 +120,8 @@ import ClubhouseTransport
     private func metadata(_ id: String, version: Int) throws -> [String: AnnexJSON] {
         let files = Self.files(id: id, version: version)
         let manifest = try Self.manifest(id: id, version: version, files: files, revision: sheets[id]?.revision ?? 0,
-                                         generation: sheets[id]?.generation ?? 0)
+                                         generation: sheets[id]?.generation ?? 0,
+                                         createdAt: published[id]?[version] ?? Self.epoch)
         guard case .object(var fields) = try JSONDecoder().decode(AnnexJSON.self, from: JSONEncoder().encode(manifest))
         else { throw AnnexTransportError.malformedResponse }
         fields.removeValue(forKey: "entries")
@@ -106,6 +134,11 @@ import ClubhouseTransport
     mutating func change(_ id: String, action: A.Change.Action) throws -> A.Change {
         guard var version = editions[id] else { throw AnnexTransportError.invalidEndpoint }
         if action == .published { version += 1; editions[id] = version }
+        if action != .deleted {
+            let now = tick()
+            edited[id] = now
+            if action == .published { published[id, default: [:]][version] = now }
+        }
         if action == .deleted { editions.removeValue(forKey: id) }
         if action == .cleared {
             sheets[id, default: Sheet()].rows.removeAll()
@@ -126,6 +159,7 @@ import ClubhouseTransport
                 guard let version = editions[id] else { return nil }
                 var fields = try metadata(id, version: version)
                 fields["latest"] = .object(fields)
+                fields["updatedAt"] = edited[id].map { .integer($0) }
                 return .object(fields)
             }
             let data = try A.Operation.encode(.object(["version": .integer(1), "artifacts": .array(rows)]))
@@ -133,7 +167,8 @@ import ClubhouseTransport
         case .manifest(let id, let version):
             guard version > 0, version <= (editions[id] ?? 0) else { throw AnnexTransportError.invalidEndpoint }
             let manifest = try Self.manifest(id: id, version: version, files: Self.files(id: id, version: version),
-                                             revision: sheets[id]?.revision ?? 0, generation: sheets[id]?.generation ?? 0)
+                                             revision: sheets[id]?.revision ?? 0, generation: sheets[id]?.generation ?? 0,
+                                             createdAt: published[id]?[version] ?? Self.epoch)
             return (.manifest(manifest), nil)
         case .asset(let id, let version, let digest, let entry, let etag):
             let files = Self.files(id: id, version: version)
@@ -148,6 +183,62 @@ import ClubhouseTransport
             let reply = try sheets[id, default: Sheet()].perform(operation)
             return (.data(reply), old == sheets[id]?.revision ? nil : try change(id, action: .data))
         }
+    }
+
+    // MARK: Comments
+
+    /// Every thread for a list; the thread created or replied to otherwise.
+    mutating func comments(_ request: CompanionArtifactCommentRequest) throws -> [CompanionArtifactThread] {
+        guard supportsComments else { throw AnnexTransportError.unsupportedCapability("agentArtifactComments") }
+        let artifact = request.artifactID
+        guard let latest = editions[artifact] else { throw AnnexTransportError.invalidEndpoint }
+        try request.validate()
+        if case .list = request { return threads[artifact] ?? [] }
+        if failingPosts > 0 { failingPosts -= 1; throw AnnexTransportError.disconnected }
+        switch request {
+        case .list: return []
+        case .create(let id, _, let version, let anchor, let body):
+            guard (1...latest).contains(version) else { throw AnnexTransportError.invalidEndpoint }
+            if let existing = threads[artifact]?.first(where: { $0.id == id }) { return [existing] }
+            let thread = CompanionArtifactThread(id: id, artifactID: artifact, version: version, anchor: anchor, author: .user,
+                                                 text: body.text, mentions: body.mentions,
+                                                 assignedToDispatcher: body.assignedToDispatcher, createdAt: commentTime(), replies: [])
+            threads[artifact, default: []].append(thread)
+            return [thread]
+        case .reply(let id, _, let threadID, let body):
+            return [try append(.init(id: id, author: .user, text: body.text, mentions: body.mentions, createdAt: commentTime()),
+                               to: threadID, artifactID: artifact)]
+        }
+    }
+
+    private mutating func append(_ reply: CompanionArtifactReply, to threadID: String, artifactID: String) throws -> CompanionArtifactThread {
+        guard let index = threads[artifactID]?.firstIndex(where: { $0.id == threadID }) else { throw AnnexTransportError.invalidEndpoint }
+        if threads[artifactID]?[index].replies.contains(where: { $0.id == reply.id }) == false {
+            threads[artifactID]?[index].replies.append(reply)
+        }
+        guard let thread = threads[artifactID]?[index] else { throw AnnexTransportError.invalidEndpoint }
+        return thread
+    }
+
+    /// The agents a desktop would hand this post to: everyone mentioned, the Dispatcher when assigned, else the artifact's agent.
+    static func responders(to request: CompanionArtifactCommentRequest, dispatcher: String) -> [CompanionArtifactCommentAuthor] {
+        let body: CompanionArtifactCommentText
+        switch request {
+        case .list: return []
+        case .create(_, _, _, _, let text), .reply(_, _, _, let text): body = text
+        }
+        var authors = body.mentions.map { CompanionArtifactCommentAuthor(kind: .agent, agentID: $0.agentID, name: $0.name) }
+        if body.assignedToDispatcher { authors.append(.init(kind: .dispatcher, name: dispatcher)) }
+        return authors.isEmpty ? [.init(kind: .agent, agentID: CompanionPreviewService.target.agentID, name: "River")] : authors
+    }
+
+    /// One simulated answer inside the thread. `requestID` keeps a retried post from being answered twice.
+    mutating func answer(threadID: String, artifactID: String, requestID: String, by author: CompanionArtifactCommentAuthor) throws {
+        let text = author.kind == .dispatcher ? "I’ll find the right agent for this and report back here."
+            : "Thanks, I’m looking at this now."
+        _ = try append(.init(id: "\(requestID)-\(author.agentID ?? "dispatcher")", author: author, text: text, mentions: [], createdAt: commentTime()),
+                       to: threadID, artifactID: artifactID)
+        for observer in commentObservers.values { observer.yield(artifactID) }
     }
 }
 #endif

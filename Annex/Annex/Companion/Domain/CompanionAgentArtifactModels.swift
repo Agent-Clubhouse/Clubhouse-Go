@@ -41,7 +41,7 @@ nonisolated struct CompanionAgentArtifactSnapshot: Sendable {
               summaries.allSatisfy({ $0.agentId == target.agentID && $0.projectId == target.projectID }) else {
             throw AnnexTransportError.malformedResponse
         }
-        return summaries
+        return AnnexAgentArtifact.Summary.mostRecentlyEditedFirst(summaries)
     }
 
     /// Complete verification before mounting. WebKit never causes a REST asset request, even on cache misses.

@@ -22,6 +22,19 @@ struct CompanionAgentArtifactViewer: View {
     @State private var share: CompanionFileExport?
     @State private var save: CompanionFileExport?
     @State private var exportFailed = false
+    @State private var commenting = false
+    @State private var card: CommentCard?
+    @State private var threads: [CompanionArtifactThread] = []
+    @State private var threadsFailed = false
+
+    private enum CommentCard: Equatable {
+        /// The draft keeps the artifact version it was placed on, even if another version opens behind it.
+        case compose(draft: UUID, artifactID: String, version: Int, anchor: CompanionArtifactAnchor)
+        case thread(String)
+        case threads
+    }
+    private var commentsSupported: Bool { !selection.deleted && store.agentArtifactCommentsSupported(for: scope.target) }
+    private var isComposing: Bool { if case .compose = card { true } else { false } }
 
     init(store: CompanionStore, scope: CompanionAgentArtifactScope, items: [AnnexAgentArtifact.Summary], initial: AnnexAgentArtifact.Summary) {
         self.store = store
@@ -55,23 +68,29 @@ struct CompanionAgentArtifactViewer: View {
             content.frame(maxWidth: .infinity, maxHeight: .infinity)
         }
         .overlay(alignment: .bottomTrailing) {
-            if fullScreen {
+            if fullScreen, card == nil {
                 Button("Exit full screen", systemImage: "arrow.down.right.and.arrow.up.left") { fullScreen = false }
                     .labelStyle(.iconOnly).buttonStyle(.bordered).buttonBorderShape(.circle)
                     .background(.regularMaterial, in: Circle()).padding(10)
                     .accessibilityIdentifier("artifact-exit-fullscreen")
             }
         }
+        .overlay(alignment: .bottom) {
+            if commentsSupported { commentOverlay.padding(.horizontal, 10).padding(.vertical, 8) }
+        }
         .privacySensitive()
         .toolbar(.hidden, for: .navigationBar)
         .interactiveDismissDisabled(isZoomed)
         .task(id: loadID) { await load(loadID) }
+        .task(id: selection.id) { await followThreads(selection.id) }
         .task {
             for await change in store.agentArtifactChanges(scope) {
                 selection.receive(change)
-                if selection.deleted { snapshot = nil; fullScreen = false; isZoomed = false; capture = nil; link = nil }
+                if selection.deleted { snapshot = nil; fullScreen = false; isZoomed = false; capture = nil; link = nil; commenting = false; card = nil }
                 if change.action == .published || change.action == .deleted {
-                    if let fresh = try? await store.agentArtifacts(scope) { items = fresh }
+                    if let fresh = try? await store.agentArtifacts(scope) { items = AnnexAgentArtifact.Summary.refreshing(items, with: fresh) }
+                } else {
+                    items = AnnexAgentArtifact.Summary.applying(change, to: items)
                 }
             }
         }
@@ -96,7 +115,12 @@ struct CompanionAgentArtifactViewer: View {
             Menu {
                 ForEach(items) { item in
                     Button {
-                        if item.id != selection.id { selection = CompanionAgentArtifactSelection(item); reload() }
+                        if item.id != selection.id {
+                            selection = CompanionAgentArtifactSelection(item)
+                            card = nil
+                            threads = []
+                            reload()
+                        }
                     } label: {
                         let title = CompanionAgentArtifactSnapshot.title(item.title)
                         if item.id == selection.id { Label(title, systemImage: "checkmark") } else { Text(title) }
@@ -130,10 +154,11 @@ struct CompanionAgentArtifactViewer: View {
                     .frame(minWidth: 44, minHeight: 44)
             }
             .accessibilityIdentifier("artifact-versions").disabled(selection.deleted)
+            if commentsSupported { commentControls }
             Menu {
                 Button("Reload", systemImage: "arrow.clockwise", action: reload)
                 Button("Reset zoom", systemImage: "1.magnifyingglass") { zoomReset &+= 1 }
-                Button("Full screen", systemImage: "arrow.up.left.and.arrow.down.right") { fullScreen = true }
+                Button("Full screen", systemImage: "arrow.up.left.and.arrow.down.right") { fullScreen = true; commenting = false }
                     .accessibilityIdentifier("artifact-fullscreen")
                 Divider()
                 Button("Share visible image", systemImage: "square.and.arrow.up") { sharing = true; capture = UUID() }
@@ -147,6 +172,8 @@ struct CompanionAgentArtifactViewer: View {
             .accessibilityLabel("Artifact actions").accessibilityIdentifier("artifact-actions").disabled(selection.deleted)
         }
         .foregroundStyle(.primary).padding(.horizontal, 4)
+        // With the comment buttons there, larger symbols would leave no room for the title.
+        .dynamicTypeSize(...(commentsSupported ? DynamicTypeSize.xxLarge : .accessibility5))
     }
 
     @ViewBuilder private var content: some View {
@@ -165,12 +192,115 @@ struct CompanionAgentArtifactViewer: View {
                 guard owner == loadID, !selection.deleted, id == selection.id else { throw AnnexTransportError.forbidden }
                 return try await store.agentArtifactData(operation, scope: scope, id: id)
             }, capture: capture, captured: captured, zoomReset: zoomReset,
+               commenting: commenting && commentsSupported, marksObservation: isComposing, observed: { if owner == loadID { compose(at: $0) } },
                changes: { store.agentArtifactChanges(scope) }, ready: { if loadID == owner { ready = true } },
                zoomed: { isZoomed = $0 }, external: { link = $0 }, remote: { remote = true },
                failed: { if owner == loadID { failed = true; ready = false; self.snapshot = nil; capture = nil } })
                 .id(owner)
-                .ignoresSafeArea(.container, edges: .bottom)
+                // The card moves above its own keyboard; the page behind it shouldn't resize.
+                .ignoresSafeArea(card == nil ? .container : .all, edges: .bottom)
         } else { ProgressView("Opening artifact…") }
+    }
+
+    @ViewBuilder private var commentControls: some View {
+        Button {
+            commenting.toggle()
+            if commenting, !isComposing { card = nil }
+        } label: {
+            Image(systemName: commenting ? "plus.bubble.fill" : "plus.bubble")
+                .foregroundStyle(commenting ? AnyShapeStyle(.tint) : AnyShapeStyle(.primary))
+                .frame(width: 44, height: 44)
+        }
+        .accessibilityLabel("Add a comment")
+        .accessibilityAddTraits(commenting ? .isSelected : [])
+        .accessibilityIdentifier("artifact-comment-mode").disabled(!ready)
+        Button {
+            guard !isComposing else { return }
+            commenting = false
+            card = card == .threads ? nil : .threads
+        } label: {
+            HStack(spacing: 3) {
+                Image(systemName: "text.bubble")
+                if !threads.isEmpty { Text("\(threads.count)").font(.caption.weight(.semibold)).monospacedDigit() }
+            }
+            .frame(minWidth: 44, minHeight: 44)
+        }
+        .accessibilityLabel(threads.isEmpty ? "Comments" : "Comments, \(threads.count)")
+        .accessibilityIdentifier("artifact-threads-button").disabled(isComposing)
+    }
+
+    @ViewBuilder private var commentOverlay: some View {
+        switch card {
+        case .compose(let draft, let artifactID, let version, let anchor):
+            CompanionArtifactCommentDraftCard(anchor: anchor, version: version,
+                                              candidates: store.agentArtifactMentionCandidates(for: scope.target),
+                                              dispatcherName: store.agentArtifactDispatcherName(for: scope.target)) { id, body in
+                let thread = try await store.postAgentArtifactComment(
+                    .create(id: id, artifactID: artifactID, version: version, anchor: anchor, body: body), scope: scope)
+                guard selection.id == artifactID else { return }
+                threads = CompanionArtifactThread.merging(thread, into: threads)
+                commenting = false
+                card = .thread(thread.id)
+            } cancel: {
+                commenting = false
+                card = nil
+            }
+            .id(draft)
+        case .thread(let id):
+            if let thread = threads.first(where: { $0.id == id }) {
+                CompanionArtifactThreadCard(thread: thread, dispatcherName: store.agentArtifactDispatcherName(for: scope.target),
+                                            candidates: store.agentArtifactMentionCandidates(for: scope.target)) { id, body in
+                    let updated = try await store.postAgentArtifactComment(
+                        .reply(id: id, artifactID: thread.artifactID, threadID: thread.id, body: body), scope: scope)
+                    if selection.id == thread.artifactID { threads = CompanionArtifactThread.merging(updated, into: threads) }
+                } back: {
+                    card = .threads
+                } close: {
+                    card = nil
+                }
+                .id(id)
+            }
+        case .threads:
+            CompanionArtifactThreadsCard(threads: threads, failed: threadsFailed) { card = .thread($0) } retry: {
+                Task { await loadThreads(selection.id) }
+            } close: { card = nil }
+        case nil:
+            if commenting {
+                Text("Tap where you want to comment")
+                    .font(.subheadline.weight(.medium)).padding(.horizontal, 14).padding(.vertical, 9)
+                    .background(.regularMaterial, in: Capsule())
+                    .overlay { Capsule().strokeBorder(.separator, lineWidth: 0.5) }
+                    .allowsHitTesting(false)
+                    .accessibilityIdentifier("artifact-comment-hint")
+            }
+        }
+    }
+
+    /// Another tap moves the open draft instead of starting it over.
+    private func compose(at anchor: CompanionArtifactAnchor) {
+        guard commenting, commentsSupported else { return }
+        if case .compose(let draft, let id, _, _) = card, id == selection.id {
+            card = .compose(draft: draft, artifactID: id, version: selection.version, anchor: anchor)
+        } else {
+            card = .compose(draft: UUID(), artifactID: selection.id, version: selection.version, anchor: anchor)
+        }
+    }
+
+    private func followThreads(_ id: String) async {
+        guard commentsSupported else { return }
+        let changes = store.agentArtifactCommentChanges(scope)
+        await loadThreads(id)
+        for await changed in changes where changed == id { await loadThreads(id) }
+    }
+    private func loadThreads(_ id: String) async {
+        do {
+            let loaded = try await store.agentArtifactThreads(scope, artifactID: id)
+            guard selection.id == id, !Task.isCancelled else { return }
+            threads = loaded
+            threadsFailed = false
+        } catch {
+            if selection.id == id, !Task.isCancelled { threadsFailed = true }
+        }
     }
 
     private func reload() {

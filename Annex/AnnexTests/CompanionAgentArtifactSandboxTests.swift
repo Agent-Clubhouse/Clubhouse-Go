@@ -11,6 +11,7 @@ import ClubhouseTransport
     private var requests: [AnnexAgentArtifact.Operation] = []
     private var links: [URL] = []
     private var remoteRequests = 0
+    private var anchors: [CompanionArtifactAnchor] = []
     private var image: Data?
     private var fixture = CompanionAgentArtifactFixture()
 
@@ -34,7 +35,8 @@ import ClubhouseTransport
             let (result, _) = try fixture.request(.data(id: id, operation: operation))
             guard case .data(let data) = result else { throw AnnexTransportError.malformedResponse }
             return data
-        }, captured: { [weak self] _, png in self?.image = png }, changes: { changes },
+        }, captured: { [weak self] _, png in self?.image = png },
+           observed: { [weak self] in self?.anchors.append($0) }, changes: { changes },
            external: { [weak self] in self?.links.append($0) }, remote: { [weak self] in self?.remoteRequests += 1 },
            failed: { [weak self] in self?.failure = true })
         let coordinator = Sandbox.Coordinator(page)
@@ -318,5 +320,116 @@ import ClubhouseTransport
         XCTAssertTrue(web.navigationDelegate === CompanionHTMLSandbox.RetiredDelegate.shared)
         let blocked = try await web.callAsyncJavaScript("try {await clubhouse.data.get('x'); return false} catch {return true}", contentWorld: .page)
         XCTAssertEqual(blocked as? Bool, true)
+    }
+
+    private func observe(_ x: CGFloat, _ y: CGFloat) async throws -> CompanionArtifactAnchor {
+        let count = anchors.count
+        owner?.observe(CGPoint(x: x, y: y))
+        for _ in 0..<80 where anchors.count == count { try await Task.sleep(for: .milliseconds(50)) }
+        XCTAssertEqual(anchors.count, count + 1)
+        return try XCTUnwrap(anchors.last)
+    }
+
+    func testAnchorObservationStaysInTheClientWorldAndIsBounded() async throws {
+        let long = String(repeating: "tide ", count: 300)
+        let page = """
+        <!doctype html><meta name="viewport" content="width=device-width,initial-scale=1">
+        <style>body{margin:0} body>*{position:absolute;left:0;width:200px;height:40px;margin:0}</style>
+        <h1 id="title" style="top:0">High tide</h1>
+        <div style="top:50px"><span style="display:block;height:40px">Plain</span></div>
+        <p data-id="long" style="top:100px;overflow:hidden">\(long)</p>
+        <section id="code" style="top:150px"><script type="application/json">{"private":1}</script></section>
+        <i id="\(String(repeating: "i", count: 400))" style="top:200px"></i>
+        <b id="far" style="top:3000px">Far</b>
+        <script>
+        window.calls=0;
+        document.elementFromPoint=()=>{calls++;return null};
+        Document.prototype.elementFromPoint=()=>{calls++;return null};
+        Element.prototype.getAttribute=function(){calls++;return 'spoofed'};
+        Element.prototype.getBoundingClientRect=function(){calls++;return {x:1,y:1,width:1,height:1}};
+        for(const name of ['click','touchstart','pointerdown'])addEventListener(name,()=>calls++,true);
+        window.before=0;window.before=Object.getOwnPropertyNames(window).length;
+        </script>
+        """
+        try await CompanionHTMLWebKitTestSupport.warmUpIfNeeded(in: self)
+        try open(["index.html": Data(page.utf8)])
+        let unmount = try await CompanionHTMLWebKitTestSupport.mount(XCTUnwrap(view), in: self)
+        defer { unmount() }
+        try await wait("window.before > 0")
+        owner?.setCommenting(true, marks: true)
+
+        let title = try await observe(20, 20)
+        XCTAssertEqual(title.selector, "#title")
+        XCTAssertEqual(title.textQuote, "High tide")
+        XCTAssertEqual(title.rect, .init(x: 0, y: 0, width: 200, height: 40))
+        let plain = try await observe(20, 70)
+        XCTAssertTrue(plain.selector.contains(" > span:nth-child(1)"))
+        XCTAssertEqual(plain.excerpt, "Plain")
+        let quoted = try await observe(20, 110)
+        XCTAssertEqual(quoted.textQuote.utf16.count, 512)
+        let code = try await observe(20, 170)
+        XCTAssertEqual(code.selector, "#code")
+        XCTAssertEqual(code.textQuote, "")
+        let unnamed = try await observe(20, 220)
+        XCTAssertLessThanOrEqual(unnamed.selector.utf16.count, 512)
+        XCTAssertFalse(unnamed.selector.contains("iiii"))
+        // Nothing there, and outside the page: the point itself, with no quote.
+        for (x, y) in [(300.0, 400.0), (-50.0, -50.0), (20.0, 90_000.0)] {
+            let missing = try await observe(x, y)
+            XCTAssertEqual(missing.textQuote, "")
+            XCTAssertEqual(missing.selector, ":root")
+            XCTAssertEqual(missing.rect.width, 0)
+            XCTAssertTrue((0...8192).contains(missing.rect.x) && (0...8192).contains(missing.rect.y))
+        }
+        // A scrolled page still resolves the element under the document point.
+        let web = try XCTUnwrap(view)
+        web.scrollView.contentOffset.y = web.scrollView.contentSize.height - web.scrollView.bounds.height
+        try await wait("window.scrollY > 2000")
+        let far = try await observe(20, 3010)
+        XCTAssertEqual(far.selector, "#far")
+        // So does a zoomed one, panned away from the layout viewport's corner.
+        web.scrollView.setZoomScale(2, animated: false)
+        web.scrollView.contentOffset = CGPoint(x: 60, y: 10)
+        try await wait("visualViewport.scale > 1.9 && visualViewport.pageTop < 60 && visualViewport.pageLeft > 20")
+        let zoomed = try await observe(150, 70)
+        XCTAssertEqual(zoomed.excerpt, "Plain")
+
+        let untouched = try await evaluate("[calls, Object.getOwnPropertyNames(window).length - before, typeof webkit.messageHandlers.artifactNavigation].join('|')")
+        XCTAssertEqual(untouched, "0|0|undefined")
+        let leftovers = try await web.callAsyncJavaScript("return Object.getOwnPropertyNames(window).filter(n => /anchor|observ.*artifact|comment/i.test(n) && !/^(HTML|SVG|Comment)/.test(n)).join(',')",
+                                                          contentWorld: .defaultClient)
+        XCTAssertEqual(leftovers as? String, "")
+        owner?.retire()
+        owner?.observe(CGPoint(x: 20, y: 20))
+        try await Task.sleep(for: .milliseconds(200))
+        XCTAssertEqual(anchors.count, 10)
+    }
+
+    func testObservationFallsBackWhenThePageNeverAnswers() async throws {
+        try open(["index.html": Data("<!doctype html><body>Busy</body><script>window.hang=()=>{const end=Date.now()+4000;while(Date.now()<end);}</script>".utf8)])
+        try await wait()
+        view?.evaluateJavaScript("setTimeout(hang,0)", completionHandler: nil)
+        try await Task.sleep(for: .milliseconds(200))
+        let anchor = try await observe(30, 40)
+        XCTAssertEqual(anchor, .viewportPoint(x: 30, y: 40))
+        // The late answer is dropped.
+        try await Task.sleep(for: .seconds(4))
+        XCTAssertEqual(anchors.count, 1)
+    }
+
+    func testCommentSurfaceComesAndGoesWithCommentMode() throws {
+        try open(["index.html": Data("<body>Tap</body>".utf8)])
+        let scroll = try XCTUnwrap(view).scrollView
+        let before = scroll.subviews.count
+        owner?.setCommenting(true, marks: false)
+        owner?.setCommenting(true, marks: false)
+        XCTAssertEqual(scroll.subviews.count, before + 1)
+        owner?.setCommenting(false, marks: false)
+        XCTAssertEqual(scroll.subviews.count, before)
+        owner?.setCommenting(true, marks: false)
+        owner?.retire()
+        XCTAssertEqual(scroll.subviews.count, before)
+        owner?.setCommenting(true, marks: false)
+        XCTAssertEqual(scroll.subviews.count, before)
     }
 }

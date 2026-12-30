@@ -85,7 +85,11 @@ struct CompanionAgentArtifactListView: View {
             let changes = store.agentArtifactChanges(scope)
             await load(scope)
             for await change in changes {
-                if change.action == .published || change.action == .deleted { await load(scope) }
+                switch change.action {
+                case .published, .deleted: await load(scope)
+                case .data, .cleared:
+                    if case .ready(let scope, let items) = state { state = .ready(scope, AnnexAgentArtifact.Summary.applying(change, to: items)) }
+                }
             }
         }
     }
@@ -97,7 +101,12 @@ struct CompanionAgentArtifactListView: View {
     private func load(_ scope: CompanionAgentArtifactScope) async {
         do {
             let rows = try await store.agentArtifacts(scope)
-            if !Task.isCancelled { state = .ready(scope, rows) }
+            guard !Task.isCancelled else { return }
+            if case .ready(let shown, let items) = state, shown == scope {
+                state = .ready(scope, AnnexAgentArtifact.Summary.refreshing(items, with: rows))
+            } else {
+                state = .ready(scope, rows)
+            }
         } catch {
             if !Task.isCancelled { state = .retry }
         }

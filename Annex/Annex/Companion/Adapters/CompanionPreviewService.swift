@@ -49,7 +49,15 @@ import ClubhouseTransport
     // ARC-only teardown; reviewed in docs/isolated-deinit.md.
     nonisolated deinit {}
     #if canImport(CryptoKit)
-    private var artifactFixture: CompanionAgentArtifactFixture = CompanionAgentArtifactFixture()
+    private var artifactFixture: CompanionAgentArtifactFixture = {
+        var fixture = CompanionAgentArtifactFixture()
+        #if DEBUG
+        let arguments = ProcessInfo.processInfo.arguments
+        if arguments.contains("--companion-preview-artifact-comments-off") { fixture.supportsComments = false }
+        if arguments.contains("--companion-preview-artifact-comment-failure") { fixture.failingPosts = 1 }
+        #endif
+        return fixture
+    }()
 
     func agentArtifactScope(for target: CompanionTarget) -> CompanionAgentArtifactScope? { artifactFixture.scope(target) }
 
@@ -393,6 +401,10 @@ import ClubhouseTransport
             }
             #endif
             #if DEBUG
+            if ProcessInfo.processInfo.arguments.contains("--companion-preview-agent-artifacts"),
+               ProcessInfo.processInfo.arguments.contains("--companion-preview-named-dispatchers") {
+                hosts[0].dispatcher?.agent?.name = "Navi"
+            }
             if self.dispatcherRecoveryFixture {
                 hosts[0].controlEpoch = "synthetic-recovery-epoch"
                 hosts[0].dispatcher?.agent?.status = .working
@@ -1875,5 +1887,52 @@ actor CompanionTurnCycleFixture {
         held.forEach { $0.resume() }
         held = []
     }
+}
+#endif
+
+#if canImport(CryptoKit)
+/// The sample computer's artifact comments. Everything stays in memory, including the agents' answers.
+extension CompanionPreviewService: CompanionArtifactCommentService {
+    func agentArtifactCommentsSupported(for target: CompanionTarget) -> Bool {
+        artifactFixture.supportsComments && artifactFixture.scope(target) != nil
+    }
+
+    func agentArtifactComments(_ request: CompanionArtifactCommentRequest,
+                               scope: CompanionAgentArtifactScope) async throws -> [CompanionArtifactThread] {
+        guard artifactFixture.scope(scope.target) == scope else { throw AnnexTransportError.disconnected }
+        let threads = try artifactFixture.comments(request)
+        let requestID: String
+        switch request {
+        case .list: return threads
+        case .create(let id, _, _, _, _), .reply(let id, _, _, _): requestID = id
+        }
+        guard let thread = threads.first else { return threads }
+        let name = sentHosts.first { $0.id == scope.target.hostID }?.dispatcherDisplayName ?? CompanionDispatcher.name
+        let responders = CompanionAgentArtifactFixture.responders(to: request, dispatcher: name)
+        Task { [weak self] in
+            for author in responders {
+                try? await Task.sleep(for: .milliseconds(900))
+                try? self?.artifactFixture.answer(threadID: thread.id, artifactID: thread.artifactID, requestID: requestID, by: author)
+            }
+        }
+        return threads
+    }
+
+    func agentArtifactCommentChanges(_ scope: CompanionAgentArtifactScope) -> AsyncStream<String> {
+        let id = UUID()
+        let (stream, continuation) = AsyncStream<String>.makeStream()
+        artifactFixture.commentObservers[id] = continuation
+        continuation.onTermination = { [weak self] _ in
+            Task { @MainActor in self?.artifactFixture.commentObservers[id] = nil }
+        }
+        return stream
+    }
+
+    #if DEBUG
+    func previewArtifactComments(supported: Bool = true, failingPosts: Int = 0) {
+        artifactFixture.supportsComments = supported
+        artifactFixture.failingPosts = failingPosts
+    }
+    #endif
 }
 #endif
