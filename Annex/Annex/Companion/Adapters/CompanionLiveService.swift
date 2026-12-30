@@ -1280,8 +1280,12 @@ import ClubhouseTransport
         guard (request.isAppUpdate && answer == .allowOnce) == (updateMode != nil) else {
             throw CompanionServiceError.rejected("Choose Restart now or When idle before allowing an update.")
         }
+        guard !answer.allows || request.canAllowGrant else {
+            throw CompanionGrantRequestError.refused(CompanionGrantRequestError.reviewUnavailableMessage)
+        }
         if request.isAppUpdate, answer == .allowOnce { requestedUpdateVersions[request.hostID] = request.update?.version }
-        let receipt = try await execute(.answerGrant(requestID: request.id, answer: answer, updateMode: updateMode), id: clientCommandID, hostID: request.hostID, validateReceipt: false)
+        let receipt = try await execute(.answerGrant(requestID: request.id, answer: answer, updateMode: updateMode,
+                                                     reviewedDigest: request.digestToSend(for: answer)), id: clientCommandID, hostID: request.hostID, validateReceipt: false)
         guard capabilities[request.hostID]?.epoch == request.controlEpoch else {
             throw CompanionServiceError.rejected("The computer connection changed. Refresh and review the current request before answering.")
         }
@@ -1296,7 +1300,7 @@ import ClubhouseTransport
             // Expired, answered elsewhere, withdrawn, or not one this device may see.
             dropGrantRequests([request.id], hostID: request.hostID)
             throw CompanionGrantRequestError.gone(CompanionGrantRequestError.message(code: "grant_request_not_found", message: receipt.error?.message))
-        case .rejected where receipt.error?.code.hasPrefix("grant_") == true:
+        case .rejected where receipt.error.map({ $0.code.hasPrefix("grant_") || ["review_unavailable", "invalid_review"].contains($0.code) }) == true:
             // Nothing changed; the request still waits.
             throw CompanionGrantRequestError.refused(CompanionGrantRequestError.message(code: receipt.error?.code ?? "", message: receipt.error?.message))
         default:
@@ -1430,23 +1434,35 @@ import ClubhouseTransport
         hosts[hostID]?.grantRequests.removeAll { ids.contains($0.id) }
         emitHosts()
     }
-    /// The snapshot's `grantRequests`, oldest first. An entry without an id, a known kind, a project or an agent is skipped.
-    /// A request without `answers` takes its kind's: Allow once and Decline for a call, a lasting Allow and Decline for a grant.
+    /// The snapshot's `grantRequests`, oldest first. An empty list means none are offered here. An entry without an id, a known kind, a project or an agent is skipped.
+    /// A request without an `answers` list takes its kind's: Allow once and Decline for a call, a lasting Allow and Decline for a grant.
     nonisolated static func grantRequests(from value: AnnexJSON, hostID: String, epoch: String? = nil) -> [CompanionGrantRequest] {
         Optional(value).arrayValue.compactMap { item -> CompanionGrantRequest? in
             guard let id = item["requestId"]?.string, !id.isEmpty, let kind = item["kind"]?.string.flatMap(CompanionGrantRequest.Kind.init(rawValue:)),
                   let projectID = item["projectId"]?.string, let agentID = item["agent"]?["agentId"]?.string else { return nil }
             func text(_ key: String) -> String? { item[key]?.string.flatMap { $0.isEmpty ? nil : $0 } }
             let labels = item["actionLabels"].arrayValue.compactMap(\.string)
+            func review(_ key: String) -> AnnexJSON? { CompanionGrantReview.present(item[key]) }
+            let unavailable = item["reviewUnavailable"].boolValue
             var answers = item["answers"].arrayValue.compactMap { $0.string.flatMap(CompanionGrantRequest.Answer.init(rawValue:)) }
-            if answers.isEmpty { answers = kind == .call ? [.allowOnce, .decline] : [.allowLasting, .decline] }
+            if item["answers"] == nil, !unavailable, review("fileOfferOutcome") == nil {
+                answers = kind == .call ? [.allowOnce, .decline] : [.allowLasting, .decline]
+            }
             let summary = text("summary") ?? (labels.isEmpty ? "Asks for a Clubhouse permission." : "Asks for \(labels.joined(separator: ", ")).")
             return .init(id: id, hostID: hostID, projectID: projectID, kind: kind, agentID: agentID,
                          agentName: item["agent"]?["name"]?.string.flatMap { $0.isEmpty ? nil : $0 } ?? agentID,
                          actionLabels: labels, whereLabel: text("where"), toolName: text("toolName"), summary: summary,
                          detail: text("detail"), arguments: text("arguments"), reason: text("reason"), allowEffect: text("allowEffect"),
                          requestedAt: item["requestedAt"].flatMap(date(from:)), expiresAt: item["expiresAt"].flatMap(date(from:)), answers: answers,
-                         update: try? item["update"]?.decode(AnnexUpdateReview.self), controlEpoch: epoch)
+                         update: try? item["update"]?.decode(AnnexUpdateReview.self), controlEpoch: epoch,
+                         actions: item["actions"].arrayValue.compactMap(\.string), details: item["details"]?.string, rawArguments: item["arguments"]?.string,
+                         reviewUnavailable: unavailable, reviewUnavailableReason: text("reviewUnavailableReason"),
+                         originMachine: item["origin"]?["machine"]?.string, originName: item["origin"]?["name"]?.string,
+                         originRequestID: item["origin"]?["requestId"]?.string,
+                         deleteReview: review("deleteReview"), remoteCreateReview: review("remoteCreateReview"),
+                         browserEvaluateReview: review("browserEvaluateReview"), grantChangeReview: review("grantChangeReview"),
+                         importReview: review("importReview"), agentReview: review("agentReview"),
+                         fileOfferReview: review("fileOfferReview"), fileOfferOutcome: review("fileOfferOutcome"))
         }
     }
     /// The snapshot's `helperRequests`. An entry without an id, kind, project or requester is skipped.

@@ -2311,7 +2311,7 @@ private struct CompanionNeedsYouContent: View {
         }
         .companionListStyle()
         .scrollEdgeEffectStyle(.soft, for: .bottom)
-        .navigationSubtitle(subtitle(requestCount: items.count, connectionSummary: summary, palette: renderPalette))
+        .navigationSubtitle(subtitle(requestCount: items.count { $0.grantRequest?.fileOfferOutcome == nil }, connectionSummary: summary, palette: renderPalette))
         .toolbar { ToolbarItem(placement: .topBarTrailing) { CompanionReviewButton(needsYouOnly: true) } }
         .safeAreaBar(edge: .bottom, spacing: 0) {
             VStack(spacing: 0) {
@@ -2466,7 +2466,7 @@ struct CompanionAttentionCard: View {
             }
         case .grantRequest(let request):
             if !isFrozen {
-                CompanionGrantRequestActions(request: request, store: store)
+                CompanionGrantRequestActions(request: request, store: store, showsOpenChat: !request.showsWithoutAgent)
             }
         case .dispatcherHelperPermission(let permission):
             if !isFrozen {
@@ -2633,12 +2633,19 @@ struct CompanionGrantRequestActions: View {
 
     var body: some View {
         let busy = store.grantRequestsInFlight.contains(request.slot)
+        let review = CompanionGrantReview(request)
         VStack(alignment: .leading, spacing: 8) {
             CompanionDecisionNoticesView(store: store, notices: store.decisionNotices(for: request))
+            if let origin = request.originName {
+                Label("From \(origin)", systemImage: "desktopcomputer").font(.caption).foregroundStyle(Color(palette.secondaryLabel))
+                    .accessibilityIdentifier("grant-request-origin")
+            }
+            if review.needsComputer(request) { CompanionGrantReviewUnavailable(request: request) }
             if let detail = request.detail {
                 Text(detail).font(.subheadline).fixedSize(horizontal: false, vertical: true)
                     .accessibilityIdentifier("grant-request-detail")
             }
+            CompanionGrantReviewContent(request: request)
             if !request.isAppUpdate, let arguments = request.arguments {
                 Text(arguments).font(.caption.monospaced()).textSelection(.enabled)
                     .fixedSize(horizontal: false, vertical: true)
@@ -2653,7 +2660,7 @@ struct CompanionGrantRequestActions: View {
                     .accessibilityLabel("Reason: \(reason)")
                     .accessibilityIdentifier("grant-request-reason")
             }
-            if let effect = request.allowEffect ?? (request.isAppUpdate ? CompanionAppUpdateText.restart : nil) {
+            if review.canAllow, let effect = request.allowEffect ?? (request.isAppUpdate ? CompanionAppUpdateText.restart : nil) {
                 Text(effect).font(.caption).foregroundStyle(Color(palette.secondaryLabel)).fixedSize(horizontal: false, vertical: true)
                     .accessibilityIdentifier("grant-request-effect")
             }
@@ -2667,11 +2674,11 @@ struct CompanionGrantRequestActions: View {
                 if request.update != nil {
                     // Three different-length labels never sit side by side: one full-width stack at every text size,
                     // so the widths and alignment match (#643).
-                    VStack(spacing: 8) { decisions(busy: busy, wraps: true) }
+                    VStack(spacing: 8) { decisions(review, busy: busy, wraps: true) }
                 } else {
                     ViewThatFits(in: .horizontal) {
-                        HStack(spacing: 8) { decisions(busy: busy, wraps: false) }
-                        VStack(spacing: 8) { decisions(busy: busy, wraps: true) }
+                        HStack(spacing: 8) { decisions(review, busy: busy, wraps: false) }
+                        VStack(spacing: 8) { decisions(review, busy: busy, wraps: true) }
                     }
                 }
             }
@@ -2693,9 +2700,9 @@ struct CompanionGrantRequestActions: View {
         }
     }
 
-    @ViewBuilder private func decisions(busy: Bool, wraps: Bool = false) -> some View {
+    @ViewBuilder private func decisions(_ review: CompanionGrantReview, busy: Bool, wraps: Bool = false) -> some View {
         if request.update != nil {
-            if request.allowAnswer == .allowOnce {
+            if review.canAllow, request.allowAnswer == .allowOnce {
                 Button { Task { await store.answer(request, with: .allowOnce, updateMode: .now) } } label: {
                     Text("Restart now").fixedSize(horizontal: false, vertical: true).frame(maxWidth: .infinity)
                 }
@@ -2707,7 +2714,7 @@ struct CompanionGrantRequestActions: View {
                 .buttonStyle(.bordered)
                     .accessibilityIdentifier("app-update-restart-when-idle")
             }
-            if request.canDecline {
+            if review.canDecline {
                 // Quietest of the three: same width and target, no fill.
                 Button(role: .cancel) { Task { await store.answer(request, with: .decline) } } label: {
                     Text("Cancel").fixedSize(horizontal: false, vertical: true).frame(maxWidth: .infinity, minHeight: 44).contentShape(.rect)
@@ -2716,16 +2723,16 @@ struct CompanionGrantRequestActions: View {
                 .accessibilityIdentifier("app-update-decline")
             }
         } else {
-            if request.canDecline {
+            if review.canDecline {
                 Button { Task { await store.answer(request, with: .decline) } } label: {
                     Text("Decline").fixedSize(horizontal: !wraps, vertical: true).frame(maxWidth: .infinity)
                 }
                 .buttonStyle(.bordered)
                 .accessibilityIdentifier("grant-request-decline")
             }
-            if let allow = request.allowAnswer {
+            if review.canAllow, let allow = request.allowAnswer {
                 Button { Task { await store.answer(request, with: allow) } } label: {
-                    Text(busy ? "Sending…" : allow.label).fixedSize(horizontal: !wraps, vertical: true).frame(maxWidth: .infinity)
+                    Text(busy ? "Sending…" : request.fileOfferReview == nil ? allow.label : "Accept").fixedSize(horizontal: !wraps, vertical: true).frame(maxWidth: .infinity)
                 }
                 .buttonStyle(.borderedProminent).companionProminentLabel()
                 .accessibilityIdentifier("grant-request-allow")

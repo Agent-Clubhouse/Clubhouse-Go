@@ -201,6 +201,8 @@ nonisolated enum CompanionGrantRequestError: Error, LocalizedError, Equatable {
     case gone(String)
     case refused(String)
     static let goneMessage = "This request has expired or was already answered."
+    /// Allow was held back here: the answer has to cover a review this device showed whole.
+    static let reviewUnavailableMessage = "This device can’t show the whole request, so it can’t allow it. Review it on the computer."
     var errorDescription: String? { switch self { case .gone(let message), .refused(let message): message } }
     /// The desktop's refusal codes (`docs/mobile-control-v1.md` → grant.answer). Its message is a sentence; these stand in without one.
     static func message(code: String, message: String?) -> String {
@@ -208,6 +210,9 @@ nonisolated enum CompanionGrantRequestError: Error, LocalizedError, Equatable {
         switch code {
         case "grant_request_not_found": return goneMessage
         case "grant_answer_not_offered": return "This request doesn't take that answer. Allow or decline it."
+        case "grant_request_changed": return "This request changed or wasn’t fully reviewed. Check it again, or answer on the computer."
+        case "review_unavailable": return reviewUnavailableMessage
+        case "invalid_review": return "The computer couldn’t confirm what this request covers. Review it on the computer."
         case "grant_answer_failed": return "Couldn’t save the permission. Try again, or decline it."
         default: return "The computer couldn’t take this answer. Try again."
         }

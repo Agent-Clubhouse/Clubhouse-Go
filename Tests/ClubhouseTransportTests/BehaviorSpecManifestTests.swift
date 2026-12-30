@@ -18,15 +18,15 @@ import AnnexTestSupport
         }
     }
 
-    @Test func manifestContainsAllThirteenDomainsAndThirtyFeatures() {
-        // Domain 09 has two fixtures.
-        #expect(BehaviorSpecFixtures.domainManifest.count == 14)
+    @Test func manifestContainsAllThirteenDomainsAndThirtyOneFeatures() {
+        // Domains 09 and 10 have two fixtures each.
+        #expect(BehaviorSpecFixtures.domainManifest.count == 15)
         #expect(Set(BehaviorSpecFixtures.domainManifest.map(\.domain)).count == 13)
         let features = BehaviorSpecFixtures.domainManifest.flatMap(\.features)
-        #expect(features.count == 30)
+        #expect(features.count == 31)
         #expect(Set(features).count == features.count)
         let fixtures = BehaviorSpecFixtures.domainManifest.map(\.fixture)
-        #expect(Set(fixtures).count == 14)
+        #expect(Set(fixtures).count == 15)
     }
 
     @Test func everyMirroredFeatureExistsAndStartsWithFeatureHeader() throws {
@@ -54,7 +54,7 @@ import AnnexTestSupport
 
         for name in expected {
             let doc = try BehaviorSpecFixtures.json(name)
-            // The 12 Shared fixtures use `schemaVersion: 1`; the 2 Go fixtures use `version: 1`.
+            // The 13 Shared fixtures use `schemaVersion: 1`; the 2 Go fixtures use `version: 1`.
             let versionKey = name.hasPrefix("go-") ? "version" : "schemaVersion"
             #expect(doc[versionKey] == .integer(1), "Expected \(versionKey) 1 in \(name)")
         }

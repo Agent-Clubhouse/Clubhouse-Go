@@ -297,6 +297,9 @@ import ClubhouseTransport
             if Self.showsGrantRequests {
                 hosts[0].grantRequests = Self.grantRequests
             }
+            if Self.showsReviewedGrants {
+                hosts[0].grantRequests = Self.reviewedGrantRequests
+            }
             if Self.showsPinnedDecisions {
                 for project in hosts[0].projects.indices {
                     if let index = hosts[0].projects[project].agents.firstIndex(where: { $0.id == Self.target }) {
@@ -1273,7 +1276,7 @@ import ClubhouseTransport
             throw CompanionGrantRequestError.refused("QA permission could not be saved.")
         }
         #endif
-        if Self.showsGrantRequests { return }
+        if Self.showsGrantRequests || Self.showsReviewedGrants { return }
         throw previewError
     }
     func answerGrantRequest(_ request: CompanionGrantRequest, answer: CompanionGrantRequest.Answer, updateMode: AnnexUpdateMode?, clientCommandID: String) async throws {
@@ -1335,9 +1338,11 @@ import ClubhouseTransport
     }
     #if DEBUG
     private static var showsGrantRequests: Bool { ProcessInfo.processInfo.arguments.contains("--companion-preview-grant-requests") }
+    private static var showsReviewedGrants: Bool { ProcessInfo.processInfo.arguments.contains("--companion-preview-reviewed-grants") }
     private static var showsPinnedDecisions: Bool { ProcessInfo.processInfo.arguments.contains("--companion-preview-pinned-decisions") }
     #else
     private static let showsGrantRequests = false
+    private static let showsReviewedGrants = false
     #endif
     /// River's held Remove device call (Allow once or Decline) and Cedar asking for a lasting permission (Allow or Decline).
     static let grantRequests: [CompanionGrantRequest] = [
@@ -1353,6 +1358,25 @@ import ClubhouseTransport
               reason: "To set the cheap model for easy tasks.",
               allowEffect: "Allow adds this to its Clubhouse permissions, where you can remove it later.",
               requestedAt: Date().addingTimeInterval(-200), expiresAt: Date().addingTimeInterval(86_000), answers: [.allowLasting, .decline]),
+    ]
+    /// Cedar creating an agent, with the complete review Allow covers, and a request this device wasn't sent whole.
+    static let reviewedGrantRequests: [CompanionGrantRequest] = [
+        .init(id: "grant_preview_review", hostID: target.hostID, projectID: target.projectID, kind: .call, agentID: "cedar", agentName: "Cedar",
+              actionLabels: ["Create agents"], whereLabel: "the project", toolName: "create_managed_agent",
+              summary: "Wants to run create_managed_agent, which needs: Create agents on the project.",
+              arguments: "{\n  \"name\": \"Willow\",\n  \"projectId\": \"preview-project\"\n}",
+              allowEffect: "Allow runs this one call when it tries again. Its permissions stay as they are.",
+              requestedAt: Date().addingTimeInterval(-300), expiresAt: Date().addingTimeInterval(86_000), answers: [.allowOnce, .decline],
+              actions: ["agent.create"], rawArguments: "{\n  \"name\": \"Willow\",\n  \"projectId\": \"preview-project\"\n}",
+              agentReview: .object([
+                  "importId": .string("import-1"), "projectId": .string("preview-project"), "projectPath": .string("/projects/garden"),
+                  "name": .string("Willow"), "templateId": .string("reviewer"), "templateName": .string("Reviewer"),
+                  "settings": .object(["model": .string("default"), "access": .string("ask")]), "connectToDispatcher": .bool(true),
+                  "effects": .array([.string("Create one agent in its own new worktree."), .string("Leave the agent asleep.")])])),
+        .init(id: "grant_preview_unavailable", hostID: target.hostID, projectID: target.projectID, kind: .call, agentID: "cedar", agentName: "Cedar",
+              actionLabels: ["Delete agents"], whereLabel: "the project", toolName: "delete_agents",
+              summary: "Review this request on its computer.", requestedAt: Date().addingTimeInterval(-200),
+              expiresAt: Date().addingTimeInterval(86_000), answers: [.decline], reviewUnavailable: true),
     ]
     static var helperRoutingCapability: AnnexCapabilities.HelperRouting? {
         try? AnnexJSON.object([

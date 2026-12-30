@@ -43,6 +43,9 @@ private func permission(_ id: String = "approve", agent: String = "a", session: 
         #expect(result.status == .completed)
         let requests = await io.requests
         #expect(requests[1].url?.path == "/api/v1/mobile/agents/a/chat/events/7")
+        // Reads and commands both say which approval reviews this app shows.
+        #expect(requests.allSatisfy { $0.value(forHTTPHeaderField: "X-Clubhouse-Approval-Features") == "delete-review-mode,file-offer-review,grant-change-review" })
+        #expect(requests[2].url?.path == "/api/v1/mobile/commands")
         #expect(URLComponents(url: try #require(requests[1].url), resolvingAgainstBaseURL: false)?.queryItems == [.init(name: "sessionId", value: "s")])
         #expect(try JSONDecoder().decode(AnnexJSON.self, from: #require(requests[2].httpBody))["reviewedDigest"] == .string(full.digest))
     }

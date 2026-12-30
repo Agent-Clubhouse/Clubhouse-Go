@@ -279,6 +279,7 @@ public actor AnnexTransport: AnnexTransporting {
         guard let credential = try await credentials.credential(for: host.hostID) else { throw AnnexTransportError.credentialMissing }
         var request = URLRequest(url: try host.endpoint.url(path: path, query: query, encodedQuery: encodedQuery, webSocket: webSocket))
         request.setValue(AnnexClientInfo.currentHeader(), forHTTPHeaderField: AnnexClientInfo.headerName)
+        request.setValue(AnnexClientInfo.approvalFeatures, forHTTPHeaderField: AnnexClientInfo.approvalFeaturesHeaderName)
         request.setValue("Bearer \(credential.bearerToken)", forHTTPHeaderField: "Authorization")
         if telemetry.isEnabled, let telemetryBinding {
             telemetryBinding.annotate(AnnexTelemetry.current)
@@ -991,7 +992,8 @@ public actor AnnexTransport: AnnexTransporting {
                 let controlEpoch = connectingAs?.epoch
                 socketControlEpoch = controlEpoch
                 socketUsesIconRefs = (connectingAs?.iconRefs?.version ?? 0) >= 1
-                var query = [URLQueryItem(name: "client", value: "mobile")]
+                var query = [URLQueryItem(name: "client", value: "mobile"),
+                             URLQueryItem(name: AnnexClientInfo.approvalFeaturesQueryName, value: AnnexClientInfo.approvalFeatures)]
                 if socketUsesIconRefs { query.append(URLQueryItem(name: "iconRefs", value: "1")) }
                 socketIsProgressive = connectingAs?.supportsProgressiveSnapshot == true
                 if socketIsProgressive { query.append(URLQueryItem(name: "progressive", value: "1")) }

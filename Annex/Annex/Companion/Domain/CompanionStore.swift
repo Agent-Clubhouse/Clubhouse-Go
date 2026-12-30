@@ -98,7 +98,8 @@ import Observation
             }
             let helpers = helperRequests(on: host, now: now)
             let grants = grantRequests(on: host, now: now)
-            nextBadge += helpers.count + grants.count + host.dispatcherHelperPermissions.count
+            // A file offer's outcome is news, not something to answer.
+            nextBadge += helpers.count + grants.count { $0.fileOfferOutcome == nil } + host.dispatcherHelperPermissions.count
             let dispatcherTarget = host.dispatcher?.liveAgent?.id
             nextDispatcherBadge += (host.dispatcher?.liveAgent?.status.needsYou == true ? 1 : 0)
                 + helpers.filter { $0.agentTarget == dispatcherTarget }.count
@@ -246,7 +247,7 @@ import Observation
     }
     /// An answer whose outcome is unknown, by slot. Sending the same answer again reuses its command id, so the desktop
     /// replays its receipt instead of answering twice.
-    private var grantAnswerAttempts: [String: (answer: CompanionGrantRequest.Answer, mode: AnnexUpdateMode?, commandID: String)] = [:]
+    private var grantAnswerAttempts: [String: (answer: CompanionGrantRequest.Answer, mode: AnnexUpdateMode?, digest: String?, commandID: String)] = [:]
     private(set) var appUpdateInFlight: Set<String> = []
     private(set) var appUpdateChecksInFlight: Set<String> = []
     private var appUpdateCheckAttempts: [String: (epoch: String?, commandID: String)] = [:]
@@ -987,7 +988,7 @@ import Observation
     /// chats at a time, so an Allow or Deny doesn't queue behind them. A new list replaces the one still waiting, but a
     /// read in flight always finishes: cancelling it would leave its card empty. A Dispatcher helper has no chat to load.
     func loadChats(for items: [CompanionAttentionItem]) {
-        let chats = Dictionary(grouping: items.filter { $0.dispatcherHelperPermission == nil }.map(\.agent.id), by: \.hostID)
+        let chats = Dictionary(grouping: items.filter { $0.dispatcherHelperPermission == nil && $0.grantRequest?.showsWithoutAgent != true }.map(\.agent.id), by: \.hostID)
         // A computer that left the list may have dropped its connection, with its reads stuck until they time out.
         // Its queue goes too, so those reads don't count against the computer when it returns.
         for (hostID, queue) in chatQueues where chats[hostID] == nil { queue.waiting = []; chatQueues[hostID] = nil }
@@ -1647,9 +1648,17 @@ import Observation
             notices[.grantAnswer(slot: request.slot)] = "Choose Restart now or When idle before allowing an update."
             return
         }
+        let review = Self.review(of: request, for: answer)
+        guard !answer.allows || review.canAllow else {
+            notices[.grantAnswer(slot: request.slot)] = CompanionGrantRequestError.reviewUnavailableMessage
+            return
+        }
         dismissDecisionNotice(hostID: request.hostID, action: action, target: request.agentTarget)
-        let attempt = grantAnswerAttempts[request.slot].flatMap { $0.answer == answer && $0.mode == updateMode ? $0.commandID : nil } ?? UUID().uuidString
-        grantAnswerAttempts[request.slot] = (answer, updateMode, attempt)
+        // A retry repeats the saved command, so a changed review needs a new one.
+        let attempt = grantAnswerAttempts[request.slot].flatMap {
+            $0.answer == answer && $0.mode == updateMode && $0.digest == review.digest ? $0.commandID : nil
+        } ?? UUID().uuidString
+        grantAnswerAttempts[request.slot] = (answer, updateMode, review.digest, attempt)
         grantRequestsInFlight.insert(request.slot)
         notices[.grantAnswer(slot: request.slot)] = nil
         defer { grantRequestsInFlight.remove(request.slot) }
@@ -1673,6 +1682,16 @@ import Observation
             grantAnswerAttempts[request.slot] = nil
             notices[.grantAnswer(slot: request.slot)] = error.localizedDescription
         }
+    }
+    private static func review(of request: CompanionGrantRequest, for answer: CompanionGrantRequest.Answer) -> (canAllow: Bool, digest: String?) {
+        #if canImport(Darwin)
+        return (request.canAllowGrant, request.digestToSend(for: answer))
+        #else
+        // CompanionGrantReview.swift isn't in the Linux scope: without it, nothing that needs a review can be allowed.
+        let reviews = [request.deleteReview, request.remoteCreateReview, request.browserEvaluateReview, request.grantChangeReview,
+                       request.importReview, request.agentReview, request.fileOfferOutcome]
+        return (!request.reviewUnavailable && request.originMachine == nil && reviews.allSatisfy { $0 == nil }, nil)
+        #endif
     }
     private func removeGrantRequest(_ request: CompanionGrantRequest) {
         if let index = hosts.firstIndex(where: { $0.id == request.hostID }) { hosts[index].grantRequests.removeAll { $0.id == request.id } }
