@@ -9,13 +9,15 @@ struct CompanionArtifactCommentDraftCard: View {
     let anchor: CompanionArtifactAnchor
     let version: Int
     let candidates: [CompanionArtifactMentionCandidate]
-    let dispatcherName: String
+    /// Nil when there is no Dispatcher to assign to.
+    let assignLabel: String?
     let post: CompanionArtifactCommentPost
     let cancel: () -> Void
 
     var body: some View {
         CompanionArtifactCommentComposer(placeholder: "Add a comment", identifiers: .comment, candidates: candidates,
-                                         assignLabel: "Assign to \(dispatcherName)", startsFocused: true, post: post, cancel: cancel) {
+                                         place: .init(version: version, anchor: anchor), assignLabel: assignLabel,
+                                         startsFocused: true, post: post, cancel: cancel) {
             HStack(alignment: .firstTextBaseline, spacing: 8) {
                 Text("New comment").font(.subheadline.weight(.semibold))
                 Spacer(minLength: 8)
@@ -32,6 +34,8 @@ struct CompanionArtifactThreadCard: View {
     let thread: CompanionArtifactThread
     let dispatcherName: String
     let candidates: [CompanionArtifactMentionCandidate]
+    /// Which agents the last post didn't reach.
+    let notice: String?
     let post: CompanionArtifactCommentPost
     let back: () -> Void
     let close: () -> Void
@@ -61,6 +65,10 @@ struct CompanionArtifactThreadCard: View {
                     message(reply.author, reply.text, reply.createdAt)
                         .accessibilityIdentifier("artifact-reply-\(reply.author.kind.rawValue)")
                 }
+                if let notice {
+                    Label { Text(verbatim: notice) } icon: { Image(systemName: "exclamationmark.circle") }
+                        .font(.caption).foregroundStyle(.secondary).accessibilityIdentifier("artifact-delivery-notice")
+                }
             }
         }
         .modifier(CompanionArtifactCardStyle(identifier: "artifact-thread-card"))
@@ -72,7 +80,7 @@ struct CompanionArtifactThreadCard: View {
             VStack(alignment: .leading, spacing: 2) {
                 HStack(alignment: .firstTextBaseline, spacing: 6) {
                     Text(verbatim: author.name).font(.subheadline.weight(.semibold)).lineLimit(1)
-                    Text(CompanionArtifactTime.text(time)).font(.caption).foregroundStyle(.secondary).lineLimit(1)
+                    if let time = CompanionArtifactTime.text(time) { Text(time).font(.caption).foregroundStyle(.secondary).lineLimit(1) }
                 }
                 Text(verbatim: text).font(.subheadline).fixedSize(horizontal: false, vertical: true)
                     .frame(maxWidth: .infinity, alignment: .leading)
@@ -127,13 +135,14 @@ struct CompanionArtifactThreadsCard: View {
             if let excerpt = thread.anchor.excerpt {
                 Text(verbatim: "“\(excerpt)”").font(.caption).foregroundStyle(.secondary).lineLimit(1)
             }
-            Text("\(thread.author.name) · v\(thread.version) · \(CompanionArtifactTime.text(thread.lastActivityAt))\(replies(thread.replies.count))")
+            Text(verbatim: [thread.author.name, "v\(thread.version)", CompanionArtifactTime.text(thread.lastActivityAt),
+                            replies(thread.replies.count)].compactMap(\.self).joined(separator: " · "))
                 .font(.caption).foregroundStyle(.secondary)
         }
         .frame(maxWidth: .infinity, minHeight: 44, alignment: .leading).padding(.vertical, 8)
         .contentShape(Rectangle())
     }
-    private func replies(_ count: Int) -> String { count == 0 ? "" : count == 1 ? " · 1 reply" : " · \(count) replies" }
+    private func replies(_ count: Int) -> String? { count == 0 ? nil : count == 1 ? "1 reply" : "\(count) replies" }
 }
 
 /// The text field, `@mention` list, Dispatcher checkbox and buttons shared by new comments and replies. `content` sits
@@ -147,6 +156,8 @@ private struct CompanionArtifactCommentComposer<Content: View>: View {
     let placeholder: String
     let identifiers: Identifiers
     let candidates: [CompanionArtifactMentionCandidate]
+    /// Where a new comment points. Nil for a reply.
+    var place: CompanionArtifactCommentAttempt.Draft.Place?
     var assignLabel: String?
     var startsFocused = false
     var startsAtEnd = false
@@ -163,11 +174,11 @@ private struct CompanionArtifactCommentComposer<Content: View>: View {
     @State private var assigned = false
     @State private var posting = false
     @State private var postTask: Task<Void, Never>?
-    @State private var failed = false
-    @State private var attempt: (id: String, body: CompanionArtifactCommentText)?
+    @State private var failure: String?
+    @State private var attempt: CompanionArtifactCommentAttempt?
 
     private static var inputRow: String { "input" }
-    private var isNewComment: Bool { assignLabel != nil }
+    private var isNewComment: Bool { place != nil }
     private var showsActions: Bool { isNewComment || focused || !text.isEmpty || posting }
 
     private var caret: String.Index? {
@@ -193,8 +204,8 @@ private struct CompanionArtifactCommentComposer<Content: View>: View {
                         }
                         .id(Self.inputRow)
                         if let assignLabel, options.isEmpty, verticalSizeClass != .compact { assignment(assignLabel) }
-                        if failed {
-                            Label("Couldn’t post. Check the connection to your computer, then confirm again.", systemImage: "exclamationmark.circle")
+                        if let failure {
+                            Label(failure, systemImage: "exclamationmark.circle")
                                 .font(.caption).foregroundStyle(.red).accessibilityIdentifier("artifact-comment-error")
                         } else if text.utf8.count > CompanionArtifactCommentText.maximumBytes {
                             Text("This comment is too long.").font(.caption).foregroundStyle(.red)
@@ -292,7 +303,7 @@ private struct CompanionArtifactCommentComposer<Content: View>: View {
     }
     private var cancelButton: some View {
         Button("Cancel", role: .cancel) {
-            text = ""; picked = []; failed = false; attempt = nil
+            text = ""; picked = []; failure = nil; attempt = nil
             focused = false
             cancel()
         }
@@ -316,23 +327,23 @@ private struct CompanionArtifactCommentComposer<Content: View>: View {
 
     private func confirm() {
         guard !posting, CompanionArtifactCommentText.isValid(text) else { return }
-        let body = CompanionArtifactCommentText(text: text.trimmingCharacters(in: .whitespacesAndNewlines),
-                                                mentions: CompanionArtifactMentionParser.resolve(text, picked: picked, candidates: candidates),
-                                                assignedToDispatcher: assigned)
-        let id = attempt.flatMap { $0.body == body ? $0.id : nil } ?? UUID().uuidString.lowercased()
-        attempt = (id, body)
+        let current = CompanionArtifactCommentAttempt.next(
+            for: .init(text: text, picked: picked, assigned: assigned && assignLabel != nil, place: place), after: attempt, candidates: candidates)
+        attempt = current
         posting = true
-        failed = false
+        failure = nil
         postTask = Task {
             defer { posting = false; postTask = nil }
             do {
-                try await post(id, body)
+                try await post(current.id, current.body)
                 text = ""; picked = []; attempt = nil
                 selection = TextSelection(insertionPoint: text.endIndex)
                 focused = false
             } catch {
                 // Leaving the card isn't a failed post.
-                if !(error is CancellationError), !Task.isCancelled { failed = true }
+                guard !(error is CancellationError), !Task.isCancelled else { return }
+                attempt = current.failed(with: error)
+                failure = CompanionArtifactCommentFailure.message(for: error)
             }
         }
     }
@@ -393,7 +404,9 @@ private struct CompanionArtifactCardStyle: ViewModifier {
 }
 
 private enum CompanionArtifactTime {
-    static func text(_ milliseconds: Int64) -> String {
+    /// Nil for a comment older than the desktop's timestamps.
+    static func text(_ milliseconds: Int64) -> String? {
+        guard milliseconds > 0 else { return nil }
         let date = Date(timeIntervalSince1970: Double(milliseconds) / 1000)
         return Date.now.timeIntervalSince(date) < 60 ? "Now" : date.formatted(.relative(presentation: .named))
     }

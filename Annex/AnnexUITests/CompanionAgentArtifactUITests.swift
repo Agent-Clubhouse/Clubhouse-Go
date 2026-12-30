@@ -269,6 +269,20 @@ import XCTest
         waitAndTap(confirm, until: element(app, "artifact-thread-card"))
     }
 
+    func testMissedDeliveryIsNotedUntilTheNextPost() {
+        let app = open("orbit", ["--companion-preview-artifact-missed-delivery"])
+        startComment(in: app)
+        type("Hello", into: "artifact-comment-input", in: app)
+        waitAndTap(app.buttons["artifact-comment-confirm"], until: element(app, "artifact-thread-card"))
+        let notice = app.staticTexts["Cedar is waiting for an answer, so it wasn’t told."]
+        XCTAssertTrue(notice.waitForExistence(timeout: 5))
+        capture("15b-missed-delivery")
+        type("Again", into: "artifact-reply-input", in: app)
+        app.buttons["artifact-reply-confirm"].tap()
+        XCTAssertTrue(element(app, "artifact-reply-user").waitForExistence(timeout: 10))
+        XCTAssertTrue(notice.waitForNonExistence(timeout: 5))
+    }
+
     func testCommentModeEndsWhenTheArtifactChangesOrFailsToLoad() {
         let app = open("tides", ["--companion-preview-artifact-v1-failure"])
         let mode = app.buttons["artifact-comment-mode"], hint = element(app, "artifact-comment-hint")

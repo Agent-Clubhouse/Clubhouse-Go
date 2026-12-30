@@ -55,6 +55,7 @@ import ClubhouseTransport
         let arguments = ProcessInfo.processInfo.arguments
         if arguments.contains("--companion-preview-artifact-comments-off") { fixture.supportsComments = false }
         if arguments.contains("--companion-preview-artifact-comment-failure") { fixture.failingPosts = 1 }
+        if arguments.contains("--companion-preview-artifact-missed-delivery") { fixture.missesNextDelivery = true }
         if arguments.contains("--companion-preview-artifact-v1-failure") { fixture.unreadableVersion = 1 }
         #endif
         return fixture
@@ -1894,39 +1895,35 @@ actor CompanionTurnCycleFixture {
 #if canImport(CryptoKit)
 /// The sample computer's artifact comments. Everything stays in memory, including the agents' answers.
 extension CompanionPreviewService: CompanionArtifactCommentService {
-    func agentArtifactCommentsSupported(for target: CompanionTarget) -> Bool {
-        artifactFixture.supportsComments && artifactFixture.scope(target) != nil
+    func agentArtifactCommentsSupported(for scope: CompanionAgentArtifactScope) -> Bool {
+        artifactFixture.supportsComments && artifactFixture.scope(scope.target) == scope
     }
 
+    /// The sample computer's catalog already lists its agents.
+    func agentArtifactMentionDirectory(_ scope: CompanionAgentArtifactScope) async throws -> CompanionArtifactMentionDirectory? { nil }
+
     func agentArtifactComments(_ request: CompanionArtifactCommentRequest,
-                               scope: CompanionAgentArtifactScope) async throws -> [CompanionArtifactThread] {
+                               scope: CompanionAgentArtifactScope) async throws -> CompanionArtifactCommentResult {
         guard artifactFixture.scope(scope.target) == scope else { throw AnnexTransportError.disconnected }
-        let threads = try artifactFixture.comments(request)
-        let requestID: String
+        let result = try artifactFixture.comments(request)
+        let artifactID = request.artifactID, requestID: String
         switch request {
-        case .list: return threads
+        case .list: return result
         case .create(let id, _, _, _, _), .reply(let id, _, _, _): requestID = id
         }
-        guard let thread = threads.first else { return threads }
+        guard case .posted(let post) = result else { return result }
+        previewArtifactChange(artifactID, action: .comments)
         let name = sentHosts.first { $0.id == scope.target.hostID }?.dispatcherDisplayName ?? CompanionDispatcher.name
         let responders = CompanionAgentArtifactFixture.responders(to: request, dispatcher: name)
         Task { [weak self] in
             for author in responders {
                 try? await Task.sleep(for: .milliseconds(900))
-                try? self?.artifactFixture.answer(threadID: thread.id, artifactID: thread.artifactID, requestID: requestID, by: author)
+                guard let self else { return }
+                try? artifactFixture.answer(threadID: post.threadID, artifactID: artifactID, requestID: requestID, by: author)
+                previewArtifactChange(artifactID, action: .comments)
             }
         }
-        return threads
-    }
-
-    func agentArtifactCommentChanges(_ scope: CompanionAgentArtifactScope) -> AsyncStream<String> {
-        let id = UUID()
-        let (stream, continuation) = AsyncStream<String>.makeStream()
-        artifactFixture.commentObservers[id] = continuation
-        continuation.onTermination = { [weak self] _ in
-            Task { @MainActor in self?.artifactFixture.commentObservers[id] = nil }
-        }
-        return stream
+        return result
     }
 
     #if DEBUG

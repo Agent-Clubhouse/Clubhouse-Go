@@ -31,10 +31,11 @@ import ClubhouseTransport
 
     // Comments, all in memory.
     private var threads: [String: [CompanionArtifactThread]] = [:]
-    var commentObservers: [UUID: AsyncStream<String>.Continuation] = [:]
     var supportsComments = true
     /// Tests and the failure preview: how many posts to refuse before one works.
     var failingPosts = 0
+    /// The missed delivery preview: Cedar isn't told about the next post.
+    var missesNextDelivery = false
     /// The failure preview: a Tide Almanac version that can’t be read.
     var unreadableVersion: Int?
 
@@ -136,7 +137,7 @@ import ClubhouseTransport
     mutating func change(_ id: String, action: A.Change.Action) throws -> A.Change {
         guard var version = editions[id] else { throw AnnexTransportError.invalidEndpoint }
         if action == .published { version += 1; editions[id] = version }
-        if action != .deleted {
+        if action != .deleted, action != .comments {
             let now = tick()
             edited[id] = now
             if action == .published { published[id, default: [:]][version] = now }
@@ -147,6 +148,7 @@ import ClubhouseTransport
             sheets[id, default: Sheet()].storedBytes = 0
             sheets[id, default: Sheet()].revision += 1
             sheets[id, default: Sheet()].generation += 1
+            threads[id] = nil
         }
         var fields = try metadata(id, version: version)
         fields["action"] = .string(action.rawValue)
@@ -184,42 +186,49 @@ import ClubhouseTransport
             let old = sheets[id]?.revision ?? 0
             let reply = try sheets[id, default: Sheet()].perform(operation)
             return (.data(reply), old == sheets[id]?.revision ? nil : try change(id, action: .data))
+        case .mentionTargets, .comments, .createComment, .reply:
+            // The sample computer answers these through `comments(_:)`.
+            throw AnnexTransportError.unsupportedCapability("agentArtifactComments")
         }
     }
 
     // MARK: Comments
 
-    /// Every thread for a list; the thread created or replied to otherwise.
-    mutating func comments(_ request: CompanionArtifactCommentRequest) throws -> [CompanionArtifactThread] {
+    mutating func comments(_ request: CompanionArtifactCommentRequest) throws -> CompanionArtifactCommentResult {
         guard supportsComments else { throw AnnexTransportError.unsupportedCapability("agentArtifactComments") }
         let artifact = request.artifactID
         guard let latest = editions[artifact] else { throw AnnexTransportError.invalidEndpoint }
         try request.validate()
-        if case .list = request { return threads[artifact] ?? [] }
+        if case .list = request { return .threads(threads[artifact] ?? []) }
         if failingPosts > 0 { failingPosts -= 1; throw AnnexTransportError.disconnected }
         switch request {
-        case .list: return []
+        case .list: return .threads([])
         case .create(let id, _, let version, let anchor, let body):
             guard (1...latest).contains(version) else { throw AnnexTransportError.invalidEndpoint }
-            if let existing = threads[artifact]?.first(where: { $0.id == id }) { return [existing] }
+            if let existing = threads[artifact]?.first(where: { $0.id == id }) { return .posted(.init(entry: .thread(existing))) }
             let thread = CompanionArtifactThread(id: id, artifactID: artifact, version: version, anchor: anchor, author: .user,
                                                  text: body.text, mentions: body.mentions,
                                                  assignedToDispatcher: body.assignedToDispatcher, createdAt: commentTime(), replies: [])
             threads[artifact, default: []].append(thread)
-            return [thread]
+            return .posted(.init(entry: .thread(thread), deliveries: deliveries()))
         case .reply(let id, _, let threadID, let body):
-            return [try append(.init(id: id, author: .user, text: body.text, mentions: body.mentions, createdAt: commentTime()),
-                               to: threadID, artifactID: artifact)]
+            let reply = try append(.init(id: id, author: .user, text: body.text, mentions: body.mentions, createdAt: commentTime()),
+                                   to: threadID, artifactID: artifact)
+            return .posted(.init(entry: .reply(reply, threadID: threadID), deliveries: deliveries()))
         }
     }
 
-    private mutating func append(_ reply: CompanionArtifactReply, to threadID: String, artifactID: String) throws -> CompanionArtifactThread {
+    private mutating func deliveries() -> [A.DeliveryOutcome] {
+        defer { missesNextDelivery = false }
+        return missesNextDelivery ? [.init(agentId: "cedar", name: "Cedar", status: .waiting, reason: "agent-artifact:agent-waiting")] : []
+    }
+
+    /// The reply as stored: the first one wins when it is sent again.
+    private mutating func append(_ reply: CompanionArtifactReply, to threadID: String, artifactID: String) throws -> CompanionArtifactReply {
         guard let index = threads[artifactID]?.firstIndex(where: { $0.id == threadID }) else { throw AnnexTransportError.invalidEndpoint }
-        if threads[artifactID]?[index].replies.contains(where: { $0.id == reply.id }) == false {
-            threads[artifactID]?[index].replies.append(reply)
-        }
-        guard let thread = threads[artifactID]?[index] else { throw AnnexTransportError.invalidEndpoint }
-        return thread
+        if let existing = threads[artifactID]?[index].replies.first(where: { $0.id == reply.id }) { return existing }
+        threads[artifactID]?[index].replies.append(reply)
+        return reply
     }
 
     /// The agents a desktop would hand this post to: everyone mentioned, the Dispatcher when assigned, else the artifact's agent.
@@ -240,7 +249,6 @@ import ClubhouseTransport
             : "Thanks, I’m looking at this now."
         _ = try append(.init(id: "\(requestID)-\(author.agentID ?? "dispatcher")", author: author, text: text, mentions: [], createdAt: commentTime()),
                        to: threadID, artifactID: artifactID)
-        for observer in commentObservers.values { observer.yield(artifactID) }
     }
 }
 #endif

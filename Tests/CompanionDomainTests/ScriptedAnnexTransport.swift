@@ -120,6 +120,17 @@ actor ScriptedAnnexTransport: AnnexTransporting {
     func setFeature(_ name: String, _ value: AnnexJSON) { features[name] = value }
     /// Any other top-level capability field, such as `richContent` or `routes`.
     func setCapability(_ name: String, _ value: AnnexJSON) { extraCapabilities[name] = value }
+
+    /// Answers artifact requests with raw HTTP responses, through the same decoder as live traffic.
+    private var artifactHandler: (@Sendable (AnnexAgentArtifact.Request) throws -> AnnexHTTPResponse)?
+    private(set) var artifactRequests: [AnnexAgentArtifact.Request] = []
+    func onArtifact(_ handler: @escaping @Sendable (AnnexAgentArtifact.Request) throws -> AnnexHTTPResponse) { artifactHandler = handler }
+    func agentArtifact(_ request: AnnexAgentArtifact.Request) async throws -> AnnexAgentArtifact.Reply {
+        artifactRequests.append(request)
+        _ = try request.route()
+        guard let artifactHandler else { throw AnnexTransportError.unsupportedCapability("agentArtifacts") }
+        return try request.decode(try artifactHandler(request))
+    }
     func setProjects(_ value: AnnexJSON) { projects = value }
     func setAgents(_ value: AnnexJSON) { agents = value }
     func failProjects(_ error: AnnexTransportError?) { projectsError = error }

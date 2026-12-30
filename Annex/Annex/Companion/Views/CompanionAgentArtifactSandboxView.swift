@@ -168,7 +168,7 @@ import ClubhouseTransport
                         switch change.action {
                         case .data, .cleared: notify(change.dataRevision)
                         case .deleted: retire(); return
-                        case .published: break
+                        case .published, .comments: break
                         }
                     }
                 }
