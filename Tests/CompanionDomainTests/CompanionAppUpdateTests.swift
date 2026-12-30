@@ -144,7 +144,7 @@ private actor UpdateDesktop: AnnexTransporting {
             result = try #require(ContractFixtures.json("snapshot-app-update-approval.json")["appUpdate"]?["request"])
         case .cancelAppUpdate:
             result = try #require(ContractFixtures.cases("commands/app.update.cancel.json").first?["response"]?["body"]?["result"])
-        case .answerGrant(let id, let answer, _):
+        case .answerGrant(let id, let answer, _, _):
             result = .object(["requestId": .string(id), "kind": .string("call"), "answer": .string(answer.rawValue)])
         default: throw AnnexTransportError.unsupportedCapability("fixture")
         }

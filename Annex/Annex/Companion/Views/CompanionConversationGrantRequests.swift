@@ -281,3 +281,84 @@ struct CompanionGrantReviewSheet<Content: View>: View {
         }
     }
 }
+
+/// Why Allow isn't here, for a request this device can't show whole.
+struct CompanionGrantReviewUnavailable: View {
+    let request: CompanionGrantRequest
+    @Environment(\.companionPalette) private var palette
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 4) {
+            Label("Review on computer", systemImage: "desktopcomputer").font(.subheadline.weight(.semibold))
+            Text(request.reviewUnavailableReason == "newer_client"
+                 ? "This version can’t show the whole request. Answer it on the computer, or update Clubhouse Go."
+                 : "This device can’t show the whole request, so it can’t allow it. Answer it on the computer.")
+                .font(.caption).foregroundStyle(Color(palette.secondaryLabel))
+        }
+        .fixedSize(horizontal: false, vertical: true)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .companionGrantReviewSurface(palette)
+        .accessibilityElement(children: .combine)
+        .accessibilityIdentifier("grant-request-review-unavailable")
+    }
+}
+
+/// The structured reviews a request carries and the host's extra text, all of it: Allow covers everything shown here.
+struct CompanionGrantReviewContent: View {
+    let request: CompanionGrantRequest
+    @Environment(\.companionPalette) private var palette
+    @Environment(\.dynamicTypeSize) private var dynamicTypeSize
+
+    var body: some View {
+        ForEach(CompanionGrantReviewSection.sections(for: request)) { section in
+            VStack(alignment: .leading, spacing: 8) {
+                Text(section.title).font(.subheadline.weight(.semibold)).accessibilityAddTraits(.isHeader)
+                ForEach(Array(section.rows.enumerated()), id: \.offset) { _, row in line(row) }
+                ForEach(Array(section.warnings.enumerated()), id: \.offset) { _, warning in
+                    Label(warning, systemImage: "exclamationmark.triangle").font(.caption).foregroundStyle(Color(palette.warning))
+                }
+                ForEach(Array(section.notes.enumerated()), id: \.offset) { _, note in
+                    Text(note).font(.caption).foregroundStyle(Color(palette.secondaryLabel))
+                }
+                if let code = section.code {
+                    Text(code).font(.caption.monospaced()).textSelection(.enabled)
+                        .accessibilityIdentifier("grant-review-code-\(section.id)")
+                }
+            }
+            .fixedSize(horizontal: false, vertical: true)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .companionGrantReviewSurface(palette)
+            .accessibilityElement(children: .contain)
+            .accessibilityIdentifier("grant-review-\(section.id)")
+        }
+        if let details = request.additionalDetails {
+            Text(details).font(.caption.monospaced()).textSelection(.enabled)
+                .fixedSize(horizontal: false, vertical: true)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .companionGrantReviewSurface(palette)
+                .accessibilityLabel("Details: \(details)")
+                .accessibilityIdentifier("grant-request-details")
+        }
+    }
+
+    private func line(_ row: CompanionGrantReviewSection.Row) -> some View {
+        let layout = dynamicTypeSize.isAccessibilitySize
+            ? AnyLayout(VStackLayout(alignment: .leading, spacing: 2))
+            : AnyLayout(HStackLayout(alignment: .firstTextBaseline, spacing: 12))
+        return layout {
+            Text(row.label).foregroundStyle(Color(palette.secondaryLabel))
+            if !dynamicTypeSize.isAccessibilitySize { Spacer(minLength: 0) }
+            Text(row.value).textSelection(.enabled)
+                .multilineTextAlignment(dynamicTypeSize.isAccessibilitySize ? .leading : .trailing)
+        }
+        .font(.caption)
+        .accessibilityElement(children: .combine)
+    }
+}
+
+private extension View {
+    /// The card a request's arguments already sit on.
+    func companionGrantReviewSurface(_ palette: CompanionPalette) -> some View {
+        padding(10).background(Color(palette.raisedCard), in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+    }
+}

@@ -7,6 +7,11 @@ import UIKit
 nonisolated public enum AnnexClientInfo {
     private static let cache = AnnexClientInfoLock(initialState: nil)
     static let headerName = "X-Clubhouse-Client"
+    /// The approval reviews this app shows whole. The desktop holds back the content and answers of any other. It reads
+    /// them from the WebSocket's query and from this header on a command.
+    static let approvalFeaturesHeaderName = "X-Clubhouse-Approval-Features"
+    static let approvalFeaturesQueryName = "approvalFeatures"
+    static let approvalFeatures = "delete-review-mode,file-offer-review,grant-change-review"
 
     /// Five bounded ASCII values make the complete header smaller than 512 bytes.
     static func header(version: String?, build: String?, isPad: Bool, protocolVersion: Int = 1) -> String {

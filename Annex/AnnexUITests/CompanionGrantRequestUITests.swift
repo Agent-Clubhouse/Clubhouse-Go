@@ -231,4 +231,86 @@ import XCTest
         XCTAssertFalse(app.buttons.matching(identifier: "grant-request-allow").firstMatch.exists, "No grant requests are left")
         XCTAssertFalse(app.descendants(matching: .any).matching(identifier: "grant-request-error").firstMatch.exists)
     }
+
+    /// A reviewed create_managed_agent call shows everything its Allow covers. One this device wasn't sent whole says to
+    /// answer on the computer, and still declines.
+    func testReviewedGrantShowsItsWholeReviewAndAnUnavailableOneOnlyDeclines() {
+        checkReviewedGrants(extra: [])
+    }
+
+    func testReviewedGrantReachesItsAnswersAtTheLargestText() {
+        checkReviewedGrants(extra: ["-UIPreferredContentSizeCategoryName", "UICTContentSizeCategoryAccessibilityXXXL"])
+    }
+
+    func testReviewedGrantReachesItsAnswersInLandscape() {
+        addTeardownBlock { @MainActor in XCUIDevice.shared.orientation = .portrait }
+        checkReviewedGrants(extra: [], landscape: true)
+    }
+
+    private func checkReviewedGrants(extra: [String], landscape: Bool = false) {
+        let app = launchApp(["--companion-preview", "--companion-preview-reviewed-grants", "--companion-preview-hide-banner"] + extra)
+        let search = app.tabBars.buttons["Search"]
+        XCTAssertTrue(search.waitForExistence(timeout: 15))
+        waitAndTap(search, until: app.navigationBars["Search"])
+        let cedar = app.descendants(matching: .any).matching(identifier: "agent-preview-studio-cedar").firstMatch
+        XCTAssertTrue(scrollUntilExists(cedar, in: app) && scrollTo(cedar, in: app))
+        waitAndTap(cedar, until: app.buttons["companion-grant-review"])
+        openReviewIfNeeded(in: app)
+        let sheet = app.scrollViews["companion-grant-review-scroll"]
+        XCTAssertTrue(sheet.waitForExistence(timeout: 5))
+        XCTAssertTrue(app.navigationBars["Review permission"].exists)
+        if landscape {
+            // Launching always starts in portrait, so turn the open sheet.
+            XCUIDevice.shared.orientation = .landscapeLeft
+            let turned = expectation(for: NSPredicate { _, _ in app.windows.firstMatch.frame.width > app.windows.firstMatch.frame.height },
+                                     evaluatedWith: nil)
+            wait(for: [turned], timeout: 10)
+        }
+        for text in ["New agent", "Create one agent in its own new worktree.", "Complete review"] {
+            XCTAssertTrue(sheet.staticTexts[text].exists, text)
+        }
+        let code = sheet.staticTexts["grant-review-code-complete"]
+        XCTAssertTrue(code.exists && code.label.contains("\"templateId\": \"reviewer\"") && code.label.contains("\"access\": \"ask\""),
+                      "The complete review includes what the summary leaves out")
+        XCTAssertTrue(sheet.staticTexts["grant-request-arguments"].exists)
+        capture(app, "Reviewed grant: start of the review")
+
+        let allow = sheet.buttons.matching(identifier: "grant-request-allow")
+        let decline = sheet.buttons.matching(identifier: "grant-request-decline")
+        XCTAssertEqual(allow.count, 1, "The request this device can't show whole has no Allow")
+        XCTAssertEqual(decline.count, 2, "Both can be declined")
+        XCTAssertTrue(allow.firstMatch.isEnabled && decline.element(boundBy: 0).isEnabled && decline.element(boundBy: 1).isEnabled)
+        XCTAssertTrue(sheet.descendants(matching: .any)["grant-request-review-unavailable"].firstMatch.exists)
+        reveal(decline.element(boundBy: 0), in: sheet, of: app)
+        reveal(allow.firstMatch, in: sheet, of: app)
+        capture(app, "Reviewed grant: answers")
+        allow.firstMatch.tap()
+        XCTAssertTrue(code.waitForNonExistence(timeout: 5), "Allow answers the reviewed request")
+        // What is left fits above the composer or stays in the sheet.
+        let lastDecline = app.buttons.matching(identifier: "grant-request-decline").firstMatch
+        if !lastDecline.exists { openReviewIfNeeded(in: app) }
+        XCTAssertTrue(lastDecline.waitForExistence(timeout: 5) && lastDecline.isEnabled)
+        XCTAssertFalse(app.buttons["grant-request-allow"].exists)
+        if sheet.exists { reveal(lastDecline, in: sheet, of: app) }
+        capture(app, "Reviewed grant: unavailable review")
+        lastDecline.tap()
+        XCTAssertTrue(lastDecline.waitForNonExistence(timeout: 5), "Decline is never held back")
+    }
+
+    /// Scrolls the review until the whole button is inside it.
+    private func reveal(_ button: XCUIElement, in sheet: XCUIElement, of app: XCUIApplication) {
+        for _ in 0..<40 {
+            let top = max(sheet.frame.minY, app.navigationBars["Review permission"].frame.maxY)
+            let bounds = CGRect(x: sheet.frame.minX, y: top, width: sheet.frame.width, height: min(sheet.frame.maxY, app.frame.maxY) - top)
+            if button.isHittable && pixelContains(bounds, button.frame) { return }
+            // Drag as far as the button is away, within the review, and hold so it doesn't coast past.
+            let reach = bounds.height * 0.3
+            let distance = max(-reach, min(reach, (button.frame.midY - bounds.midY) / 2))
+            let origin = app.coordinate(withNormalizedOffset: .zero)
+            let start = origin.withOffset(CGVector(dx: bounds.midX, dy: bounds.midY + distance))
+            let end = origin.withOffset(CGVector(dx: bounds.midX, dy: bounds.midY - distance))
+            start.press(forDuration: 0.05, thenDragTo: end, withVelocity: .fast, thenHoldForDuration: 0.1)
+        }
+        XCTFail("\(button.identifier) can't be reached in the review")
+    }
 }

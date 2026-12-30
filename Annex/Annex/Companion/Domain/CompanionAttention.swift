@@ -504,7 +504,7 @@ extension CompanionStore {
     }
 
     /// Same attention semantics, observing only decision changes instead of all chat chunks. Home lists agents, so
-    /// Dispatcher helpers' requests, which belong to no listed agent, stay in Needs you.
+    /// requests that belong to no listed agent, such as Dispatcher helpers', stay in Needs you.
     func homeAttentionItems(now: Date = Date()) -> [CompanionAttentionItem] {
         attentionItems(now: now, includesDispatcherHelpers: false)
     }
@@ -524,7 +524,14 @@ extension CompanionStore {
                 }
             }
             for request in helperRequests(on: host, now: now) { appendRequest(request.agentTarget, kind: .helperRequest(request)) }
-            for request in grantRequests(on: host, now: now) { appendRequest(request.agentTarget, kind: .grantRequest(request)) }
+            for request in grantRequests(on: host, now: now) {
+                if !request.showsWithoutAgent {
+                    appendRequest(request.agentTarget, kind: .grantRequest(request))
+                } else if includesDispatcherHelpers {
+                    items.append(.init(agent: request.standInAgent, hostName: host.name, projectName: request.originName ?? "Clubhouse",
+                                       kind: .grantRequest(request)))
+                }
+            }
             // The Dispatcher is listed with its own name in place of a project's.
             let places = host.projects.map { ($0.name, $0.agents) } + (host.dispatcherAgent.map { [(CompanionDispatcher.name, [$0])] } ?? [])
             for (place, agents) in places {
@@ -569,9 +576,16 @@ extension CompanionStore {
         return requests.filter { listed.contains(target($0)) && !expired($0) }
     }
 
-    /// A desktop's waiting grant requests, when it can take answers: unexpired ones whose agent is listed.
+    /// A desktop's waiting grant requests, when it can take answers: unexpired ones whose agent is listed, then those
+    /// that show without one. A request relayed from a computer this device also controls is left to that computer.
     func grantRequests(on host: CompanionHost, now: Date = Date()) -> [CompanionGrantRequest] {
-        activeRequests(host.grantRequests, on: host, target: \.agentTarget) { $0.isExpired(at: now) }
+        let agentless = host.grantRequests.filter(\.showsWithoutAgent)
+        guard !agentless.isEmpty else { return activeRequests(host.grantRequests, on: host, target: \.agentTarget) { $0.isExpired(at: now) } }
+        guard host.canControl else { return [] }
+        let owned = activeRequests(host.grantRequests.filter { !$0.showsWithoutAgent }, on: host, target: \.agentTarget) { $0.isExpired(at: now) }
+        return owned + agentless.filter { request in
+            !request.isExpired(at: now) && !hosts.contains { $0.id == request.originMachine && $0.showsCurrentWork && $0.canControl }
+        }
     }
 
     /// Chat shows the same waiting rows as Needs you, scoped to this agent's full desktop/project identity.

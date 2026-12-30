@@ -42,7 +42,8 @@ nonisolated public struct AnnexCommand: Sendable, Equatable {
         case clearDispatcherChat(expectedState: String)
         case forgetDispatcherEverything(expectedState: String)
         /// Answers a Clubhouse grant request (`grantRequests` v1): an Ask-first call or an agent's `request_grant` ask.
-        case answerGrant(requestID: String, answer: GrantAnswer, updateMode: AnnexUpdateMode? = nil)
+        /// `reviewedDigest` is the bare SHA-256 hex of the review the person saw, for a request that has one.
+        case answerGrant(requestID: String, answer: GrantAnswer, updateMode: AnnexUpdateMode? = nil, reviewedDigest: String? = nil)
         case requestAppUpdate
         case checkAppUpdate
         case cancelAppUpdate(requestID: String)
@@ -241,11 +242,17 @@ nonisolated public struct AnnexCommand: Sendable, Equatable {
         case .requestAppUpdate, .checkAppUpdate: break
         case .cancelAppUpdate(let request):
             v["requestId"] = try requireText(request)
-        case .answerGrant(let request, let answer, let updateMode):
+        case .answerGrant(let request, let answer, let updateMode, let reviewedDigest):
             v["requestId"] = try requireText(request); v["answer"] = .string(answer.rawValue)
             if let updateMode {
                 guard answer == .allowOnce else { throw AnnexTransportError.malformedResponse }
                 v["updateMode"] = .string(updateMode.rawValue)
+            }
+            if let reviewedDigest {
+                // Unlike `chat.permission`, there is no `sha256:` prefix.
+                guard reviewedDigest.utf8.count == 64,
+                      reviewedDigest.utf8.allSatisfy({ (48...57).contains($0) || (97...102).contains($0) }) else { throw AnnexTransportError.malformedResponse }
+                v["reviewedDigest"] = .string(reviewedDigest)
             }
         }
         let encoder = JSONEncoder(); encoder.outputFormatting = [.sortedKeys]

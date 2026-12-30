@@ -338,10 +338,41 @@ struct CompanionGrantRequest: Identifiable, Sendable, Equatable {
     var answers: [Answer]
     var update: AnnexUpdateReview?
     var controlEpoch: String?
+    /// The permissions it needs, by the desktop's ids ("connection.manage").
+    var actions: [String] = []
+    /// The host's whole review text and the call's arguments exactly as sent, empty strings included: the digest covers them.
+    var details: String?
+    var rawArguments: String?
+    /// The desktop couldn't send the whole request, so it can only be allowed there.
+    var reviewUnavailable = false
+    var reviewUnavailableReason: String?
+    /// The computer that holds the request, when another one lists it here.
+    var originMachine: String?
+    var originName: String?
+    var originRequestID: String?
+    /// The desktop's structured reviews as sent. CompanionGrantReview.swift reads them.
+    var deleteReview: AnnexJSON?
+    var remoteCreateReview: AnnexJSON?
+    var browserEvaluateReview: AnnexJSON?
+    var grantChangeReview: AnnexJSON?
+    var importReview: AnnexJSON?
+    var agentReview: AnnexJSON?
+    var fileOfferReview: AnnexJSON?
+    /// How an answered file offer ended. Not a request: it takes no answer.
+    var fileOfferOutcome: AnnexJSON?
     var isAppUpdate: Bool { update != nil || toolName == "request_app_update" }
 
     /// The agent whose Needs you row shows it.
     var agentTarget: CompanionTarget { .init(hostID: hostID, projectID: projectID, agentID: agentID) }
+    /// The desktop's id for requests no agent made, such as a file offered by another computer.
+    static let appProjectID = "__app__"
+    /// Needs you lists it without a chat: its computer made it, or another computer's agent did.
+    var showsWithoutAgent: Bool { !isAppUpdate && (projectID == Self.appProjectID || originMachine != nil) }
+    /// Names such a request's card. Never added to a host's agents.
+    var standInAgent: CompanionAgent {
+        .init(id: .init(hostID: hostID, projectID: originMachine ?? projectID, agentID: agentID),
+              name: agentName == Self.appProjectID ? "Clubhouse" : agentName, subtitle: "", status: .waiting)
+    }
     /// Unique across desktops.
     var slot: String { "\(hostID):\(id)" }
     /// The Allow this request takes: once for a call, lasting for a grant.

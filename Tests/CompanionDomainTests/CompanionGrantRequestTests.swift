@@ -432,6 +432,10 @@ private final class GrantTransport: AnnexTransporting, @unchecked Sendable {
             sentCommands.append(body)
             return scripted.isEmpty ? nil : scripted.removeFirst()
         }
+        if let name, name.hasPrefix("refuse:") {
+            return try AnnexJSON.object(["version": .integer(1), "commandId": .string(command.commandID), "epoch": .string(command.epoch), "status": .string("rejected"),
+                                         "error": .object(["code": .string(String(name.dropFirst(7))), "message": .string("Answer on this computer.")])]).decode(AnnexCommandReceipt.self)
+        }
         guard let name, case .object(var receipt)? = try ContractFixtures.cases("commands/grant.answer.json")
             .first(where: { $0["name"]?.string == name })?["response"]?["body"] else { throw AnnexTransportError.commandOutcomeUnknown(commandID: command.commandID) }
         receipt["commandId"] = .string(command.commandID)
@@ -541,6 +545,38 @@ private final class GrantTransport: AnnexTransporting, @unchecked Sendable {
         transport.script("accepted decline (names this device)")
         await store.answer(ask, with: .decline)
         #expect(!ids(store).contains(Self.askID) && store.notices[.grantAnswer(slot: ask.slot)] == nil)
+    }
+
+    @Test func aReviewedRequestIsAnsweredWithItsDigest() async throws {
+        let (service, store, transport) = try await connect()
+        defer { store.stop(); service.remove(hostID: Self.hostID) }
+        let vector = try #require(GrantReviewVector.all.first { $0.name == "agentReview" })
+        guard case .object(var row) = vector.row else { throw AnnexTransportError.malformedResponse }
+        row["projectId"] = .string("proj_app"); row["agent"] = .object(["agentId": .string("durable_chat"), "name": .string("planner")])
+        try transport.emit(try snapshot(.array([.object(row)]), lastSeq: 1000))
+        try await waitUntil { ids(store) == ["gr_agent"] }
+        let request = try #require(store.hosts.first?.grantRequests.first)
+        // Refused as changed or not reviewed: the row stays, with the computer's sentence.
+        for code in ["grant_request_changed", "review_unavailable", "invalid_review"] {
+            transport.script("refuse:\(code)")
+            await store.answer(request, with: .allowOnce)
+            #expect(ids(store) == ["gr_agent"] && store.notices[.grantAnswer(slot: request.slot)] == "Answer on this computer.")
+        }
+        // A lost reply is retried byte for byte.
+        await store.answer(request, with: .allowOnce)
+        transport.script("accepted allow_once")
+        await store.answer(request, with: .allowOnce)
+        #expect(transport.sent.count == 5 && transport.sent[3] == transport.sent[4])
+        #expect(transport.sent.allSatisfy { $0["reviewedDigest"]?.string == vector.digest })
+        #expect(ids(store).isEmpty)
+
+        // The service itself refuses an Allow that can't be bound.
+        var cut = request
+        cut.reviewUnavailable = true
+        await #expect(throws: CompanionGrantRequestError.refused(CompanionGrantRequestError.reviewUnavailableMessage)) {
+            try await service.answerGrantRequest(cut, answer: .allowOnce, clientCommandID: "cut")
+        }
+        #expect(transport.sent.count == 5)
     }
 
     @Test func aLostReplyIsRetriedUnderTheSameCommandID() async throws {

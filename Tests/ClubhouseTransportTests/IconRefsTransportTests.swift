@@ -58,6 +58,8 @@ private actor IconBindings {
         #expect(request.value(forHTTPHeaderField: AnnexClientInfo.headerName) == (AnnexClientInfo.currentHeader()))
         let query = URLComponents(url: request.url!, resolvingAgainstBaseURL: false)!.queryItems!
         #expect(query.contains(.init(name: "client", value: "mobile")))
+        #expect(query.filter { $0.name == "approvalFeatures" } == [.init(name: "approvalFeatures", value: "delete-review-mode,file-offer-review,grant-change-review")])
+        #expect(request.value(forHTTPHeaderField: "X-Clubhouse-Approval-Features") == "delete-review-mode,file-offer-review,grant-change-review")
         #expect(query.contains(.init(name: "iconRefs", value: "1")) == (index < 2))
         if index < 2 {
             let version = String(repeating: "a", count: 64)

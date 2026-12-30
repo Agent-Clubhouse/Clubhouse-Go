@@ -166,14 +166,14 @@ private actor SyncIO: AnnexIO {
     /// 0.43.x and 0.44.0-beta.2 advertise none of this: same request, same reads and same resync as ever.
     @Test func aDesktopWithoutTheCapabilityReconnectsExactlyAsBefore() async throws {
         var f = try await Fixture(features: [:]); try await f.connect()
-        #expect(await f.io.query(0) == ["client": "mobile"])
+        #expect(await f.io.query(0) == ["client": "mobile", "approvalFeatures": AnnexClientInfo.approvalFeatures])
         #expect(await f.transport.beginBackgroundLease(nil) == false)
         #expect(await f.transport.resumeForeground(), "The socket is still open")
         try await f.drop()
         let seen = try await f.connected()
         #expect(seen.contains(where: isResync))
         #expect(resumption(seen) == nil)
-        #expect(await f.io.query(1) == ["client": "mobile"])
+        #expect(await f.io.query(1) == ["client": "mobile", "approvalFeatures": AnnexClientInfo.approvalFeatures])
         #expect(await f.io.count("/capabilities") == 2)
         #expect(await f.io.sockets[0].sent("client:backgrounding").isEmpty)
         #expect(await f.io.sockets[0].sent("client:foreground").isEmpty)
@@ -221,7 +221,7 @@ private actor SyncIO: AnnexIO {
         #expect(resumed.capabilitiesMatched && !resumed.socketSurvived && resumed.deliveredSequence == 100)
         #expect(!seen.contains(where: isResync))
         let query = await f.io.query(1)
-        #expect(query == ["client": "mobile", "sinceSeq": "100", "epoch": "ep_1", "sessionId": session, "capsHash": "caps-ep_1"])
+        #expect(query == ["client": "mobile", "approvalFeatures": AnnexClientInfo.approvalFeatures, "sinceSeq": "100", "epoch": "ep_1", "sessionId": session, "capsHash": "caps-ep_1"])
         let upgrades = await f.io.upgrades
         #expect(upgrades[0].value(forHTTPHeaderField: "Authorization") != nil)
         #expect(upgrades[1].value(forHTTPHeaderField: "Authorization") == upgrades[0].value(forHTTPHeaderField: "Authorization"))
@@ -456,7 +456,7 @@ private actor SyncIO: AnnexIO {
         try await f.transport.connect()
         _ = try await f.connected()
         let session = await f.session()
-        #expect(await f.io.query(0) == ["client": "mobile", "progressive": "1", "sessionId": session])
+        #expect(await f.io.query(0) == ["client": "mobile", "approvalFeatures": AnnexClientInfo.approvalFeatures, "progressive": "1", "sessionId": session])
         await f.io.sockets[0].deliver([Self.event(101, replayed: false), SyncIO.tier2(100), Self.event(102, replayed: false)])
         let seen = try await f.through(isSequence(102))
         #expect(types(seen) == ["snapshot:tier1", "agent:status", "snapshot:tier2", "agent:status"])
@@ -464,7 +464,7 @@ private actor SyncIO: AnnexIO {
         await f.io.set(openings: [[Self.accepted(session, from: 103, to: 103), Self.start(from: 103, to: 103), Self.event(103), Self.end(103)]])
         try await f.drop()
         #expect(resumption(try await f.connected())?.events.map(\.seq) == [103])
-        #expect(await f.io.query(1) == ["client": "mobile", "progressive": "1", "sinceSeq": "102", "epoch": "ep_1", "sessionId": session, "capsHash": "caps-ep_1"],
+        #expect(await f.io.query(1) == ["client": "mobile", "approvalFeatures": AnnexClientInfo.approvalFeatures, "progressive": "1", "sinceSeq": "102", "epoch": "ep_1", "sessionId": session, "capsHash": "caps-ep_1"],
                 "Tier 2 is no step back")
         await f.transport.disconnect()
     }

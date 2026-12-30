@@ -9,6 +9,8 @@ public enum BehaviorSpecFixtures {
     public static let sourceCommit = "feb854667145a50719967bf480204c711662ee94"
     /// Desktop PR #6807, which added the artifact comments spec and the phone routes it describes.
     public static let artifactCommentsSourceCommit = "cb9062b783b354fc4800284be5fd67203c5402a2"
+    /// Desktop PR #6828, which added the grant digest spec.
+    public static let grantDigestSourceCommit = "d2a03989123e6bff9c62473e1cb6f4f08e531190"
 
     public struct DomainEntry: Sendable, Equatable {
         public let domain: String
@@ -84,6 +86,14 @@ public enum BehaviorSpecFixtures {
             wave: 1,
             features: ["approvals-and-policy-checks.feature", "cross-device-approval-reconciliation.feature"],
             fixture: "approvals-and-permission-gating.json"
+        ),
+        .init(
+            domain: "10",
+            name: "grant-approval-digest-parity",
+            wave: 1,
+            features: ["grant-approval-digest-parity.feature"],
+            fixture: "grant-approval-digest-parity.json",
+            sourceCommit: grantDigestSourceCommit
         ),
         .init(
             domain: "15",
