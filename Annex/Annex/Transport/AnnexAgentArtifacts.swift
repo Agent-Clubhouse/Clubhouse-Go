@@ -12,6 +12,8 @@ nonisolated public extension AnnexCapabilities {
         public let enabled: Bool
         public let listPath, manifestPath, assetPath, dataPath, wsEvent: String
         public let caps: Caps
+        /// Later additions to version 1. Desktops without artifact comments omit all three.
+        public let commentsPath, commentReplyPath, mentionTargetsPath: String?
 
         /// A capability is a witness, never a URL template supplied to the request builder.
         public var isSupported: Bool {
@@ -20,6 +22,14 @@ nonisolated public extension AnnexCapabilities {
             return enabled && version == 1 && listPath == root
                 && manifestPath == versionRoot + "/manifest" && assetPath == versionRoot + "/files/{path}"
                 && dataPath == root + "/{artifactId}/data" && wsEvent == "agent-artifact:changed" && caps == .v1
+        }
+
+        /// Comments need every comment route. Their absence never affects the artifacts themselves.
+        public var supportsComments: Bool {
+            let root = "/api/v1/mobile/agent-artifacts"
+            return isSupported && commentsPath == root + "/{artifactId}/comments"
+                && commentReplyPath == root + "/{artifactId}/comments/{threadId}/replies"
+                && mentionTargetsPath == root + "/mention-targets"
         }
     }
 }
@@ -36,14 +46,27 @@ nonisolated public enum AnnexAgentArtifact {
         public let latest: Latest
         /// The last edit of any kind, when the desktop reports one. v1 payloads omit it.
         public var updatedAt: Int64? = nil
-        public var lastEditedAt: Int64 { max(updatedAt ?? latest.createdAt, latest.createdAt) }
+        /// When each version was published, and its size. Older desktops omit it.
+        public var versionDetails: [VersionDetail]? = nil
+        public var lastEditedAt: Int64 {
+            max(updatedAt ?? 0, latest.createdAt, versionDetails?.map(\.createdAt).max() ?? 0)
+        }
 
+        /// The desktop's order: newest edit, then the higher version, then the artifact id.
         public static func mostRecentlyEditedFirst(_ items: [Self]) -> [Self] {
             items.sorted { lhs, rhs in
                 if lhs.lastEditedAt != rhs.lastEditedAt { return lhs.lastEditedAt > rhs.lastEditedAt }
-                if lhs.latest.createdAt != rhs.latest.createdAt { return lhs.latest.createdAt > rhs.latest.createdAt }
+                if lhs.latestVersion != rhs.latestVersion { return lhs.latestVersion > rhs.latestVersion }
                 return lhs.artifactId < rhs.artifactId
             }
+        }
+
+        public static func versionsNewestFirst(_ versions: [Int]) -> [Int] { versions.sorted(by: >) }
+
+        public struct VersionDetail: Codable, Sendable, Equatable {
+            public let version: Int
+            public let createdAt: Int64
+            public let bytes: Int
         }
 
         /// Moves an artifact whose worksheet just changed to the top without another listing request.
@@ -110,7 +133,7 @@ nonisolated public enum AnnexAgentArtifact {
     }
 
     public struct Change: Codable, Sendable, Equatable {
-        public enum Action: String, Codable, Sendable { case published, data, deleted, cleared }
+        public enum Action: String, Codable, Sendable { case published, data, deleted, cleared, comments }
         public let action: Action
         public let artifactId, agentId, projectId, title: String
         public let version, latestVersion: Int
@@ -196,6 +219,11 @@ nonisolated public enum AnnexAgentArtifact {
                   validVersions(item.versions, latest: item.latestVersion), latest.version == item.latestVersion,
                   latest.entryFile == entry, isDigest(latest.digest), (1...caps.files).contains(latest.fileCount),
                   (1...caps.snapshotBytes).contains(latest.bytes) else { throw AnnexTransportError.malformedResponse }
+            if let details = item.versionDetails {
+                guard Set(details.map(\.version)).count == details.count,
+                      details.allSatisfy({ item.versions.contains($0.version) && $0.createdAt >= 0 && $0.bytes >= 0 })
+                else { throw AnnexTransportError.malformedResponse }
+            }
         }
         return result.artifacts
     }
@@ -205,5 +233,199 @@ nonisolated public enum AnnexAgentArtifact {
         guard result.version == 1 else { throw AnnexTransportError.malformedResponse }
         try result.manifest.validate(id: id, version: version)
         return result.manifest
+    }
+}
+
+/// Artifact comments, exactly as the desktop's mobile routes carry them. Text and anchors come from people, agents and
+/// untrusted pages: bounded data to display, never instructions. Fields the phone doesn't know are dropped.
+nonisolated public extension AnnexAgentArtifact {
+    struct CommentCaps: Sendable {
+        public let pins = 256, repliesPerThread = 64, bodyBytes = 8192, mentions = 16
+        public let nameBytes = 256, requestIDBytes = 128, anchorText = 512, anchorOffset = 65_536
+        /// The desktop keeps at most 2 MiB of comments per artifact; this leaves room for the reply around them.
+        public let listBytes = 4 * 1024 * 1024
+    }
+    static let commentCaps = CommentCaps()
+
+    struct Anchor: Codable, Sendable, Equatable {
+        public struct Rect: Codable, Sendable, Equatable {
+            public let x, y, width, height: Double
+            public init(x: Double, y: Double, width: Double, height: Double) {
+                self.x = x; self.y = y; self.width = width; self.height = height
+            }
+        }
+        public let selector, textQuote: String
+        public let offset: Int
+        public let rect: Rect
+        public init(selector: String, textQuote: String, offset: Int = 0, rect: Rect) {
+            self.selector = selector; self.textQuote = textQuote; self.offset = offset; self.rect = rect
+        }
+        var isValid: Bool {
+            (1...commentCaps.anchorText).contains(selector.utf16.count) && textQuote.utf16.count <= commentCaps.anchorText
+                && (0...commentCaps.anchorOffset).contains(offset) && [rect.x, rect.y, rect.width, rect.height].allSatisfy(\.isFinite)
+        }
+    }
+
+    struct CommentReply: Codable, Sendable, Equatable {
+        public enum AuthorKind: String, Codable, Sendable { case user, agent }
+        public let id: String
+        public let authorKind: AuthorKind
+        public let authorId: String?
+        public let authorName, body: String
+        public let createdAt: Int64
+        public let mentions: [String]?
+
+        func validate() throws {
+            guard isThreadID(id), createdAt >= 0, (mentions?.count ?? 0) <= commentCaps.mentions else {
+                throw AnnexTransportError.malformedResponse
+            }
+        }
+    }
+
+    /// A comment on one version, with its replies. Comments saved before threads existed have no time or author.
+    struct Pin: Codable, Sendable, Equatable {
+        public let id: String
+        public let version: Int
+        public let anchor: Anchor
+        public let detached: Bool
+        public let comment: String
+        public let createdAt: Int64?
+        public let authorName: String?
+        public let mentions: [String]?
+        public let replies: [CommentReply]?
+
+        func validate() throws {
+            let replies = replies ?? []
+            guard isThreadID(id), version > 0, (createdAt ?? 0) >= 0, (mentions?.count ?? 0) <= commentCaps.mentions,
+                  replies.count <= commentCaps.repliesPerThread, Set(replies.map(\.id)).count == replies.count else {
+                throw AnnexTransportError.malformedResponse
+            }
+            for reply in replies { try reply.validate() }
+        }
+    }
+
+    struct DeliveryOutcome: Codable, Sendable, Equatable {
+        public enum Status: String, Codable, Sendable {
+            case delivered, unconfirmed, waiting, refused, unavailable, ambiguous
+            case wokenAndDelivered = "woken_and_delivered"
+        }
+        public let agentId, name: String
+        public let status: Status
+        public let reason: String?
+
+        public init(agentId: String, name: String, status: Status, reason: String?) {
+            self.agentId = agentId
+            self.name = name
+            self.status = status
+            self.reason = reason
+        }
+    }
+
+    struct MentionTarget: Codable, Sendable, Equatable {
+        public enum Kind: String, Codable, Sendable { case agent, dispatcher }
+        public let agentId, name: String
+        public let kind: Kind
+        public let projectId, projectName: String?
+        public let running: Bool
+    }
+
+    struct MentionTargets: Decodable, Sendable, Equatable {
+        let version: Int
+        public let dispatcherName, assignToDispatcherLabel: String
+        public let targets: [MentionTarget]
+
+        func validate() throws {
+            guard version == 1, Set(targets.map(\.agentId)).count == targets.count,
+                  targets.allSatisfy({ validID($0.agentId) }) else { throw AnnexTransportError.malformedResponse }
+        }
+    }
+
+    struct Comments: Decodable, Sendable, Equatable {
+        let version: Int
+        public let artifactId: String
+        public let clearGeneration: Int
+        public let comments: [Pin]
+
+        func validate(id: String) throws {
+            guard version == 1, artifactId == id, clearGeneration >= 0, comments.count <= commentCaps.pins,
+                  Set(comments.map(\.id)).count == comments.count else { throw AnnexTransportError.malformedResponse }
+            for pin in comments { try pin.validate() }
+        }
+    }
+
+    struct CreatedComment: Decodable, Sendable, Equatable {
+        let version: Int
+        public let artifactId: String
+        public let clearGeneration: Int
+        public let comment: Pin
+        public let deliveries: [DeliveryOutcome]
+
+        func validate(id: String, draft: CommentDraft) throws {
+            guard version == 1, artifactId == id, clearGeneration >= 0, draft.version == nil || draft.version == comment.version
+            else { throw AnnexTransportError.malformedResponse }
+            try comment.validate()
+        }
+    }
+
+    struct CreatedReply: Decodable, Sendable, Equatable {
+        let version: Int
+        public let artifactId, threadId: String
+        public let clearGeneration: Int
+        public let reply: CommentReply
+        public let deliveries: [DeliveryOutcome]
+
+        func validate(id: String, threadID: String) throws {
+            guard version == 1, artifactId == id, threadId == threadID, clearGeneration >= 0 else {
+                throw AnnexTransportError.malformedResponse
+            }
+            try reply.validate()
+        }
+    }
+
+    /// The whole body of a comment or reply POST: the desktop refuses any other key.
+    struct CommentDraft: Encodable, Sendable, Equatable {
+        public let comment: String
+        /// New comments only. A reply belongs to its thread's version and place.
+        public var version: Int?
+        public var anchor: Anchor?
+        /// The ids of the agents picked, so two agents with one name can't be confused.
+        public var mentions: [String]?
+        public var assignToDispatcher: Bool?
+        public var authorName: String?
+        /// The same for every retry of one unchanged draft: the desktop then answers without posting it again.
+        public var clientRequestId: String?
+
+        public init(comment: String, version: Int? = nil, anchor: Anchor? = nil, mentions: [String]? = nil,
+                    assignToDispatcher: Bool? = nil, authorName: String? = nil, clientRequestId: String? = nil) {
+            self.comment = comment; self.version = version; self.anchor = anchor; self.mentions = mentions
+            self.assignToDispatcher = assignToDispatcher; self.authorName = authorName; self.clientRequestId = clientRequestId
+        }
+
+        func body(isReply: Bool) throws -> Data {
+            func isBlank(_ text: String) -> Bool { text.allSatisfy(\.isWhitespace) }
+            guard !isBlank(comment), comment.utf8.count <= commentCaps.bodyBytes else { throw AnnexTransportError.commandTooLarge }
+            guard !isReply || (version == nil && anchor == nil), version.map({ $0 > 0 }) ?? true, anchor?.isValid ?? true,
+                  (mentions ?? []).count <= commentCaps.mentions,
+                  (mentions ?? []).allSatisfy({ !isBlank($0) && $0.utf16.count <= commentCaps.nameBytes }),
+                  (authorName?.utf8.count ?? 0) <= commentCaps.nameBytes,
+                  clientRequestId.map({ !isBlank($0) && $0.utf8.count <= commentCaps.requestIDBytes }) ?? true
+            else { throw AnnexTransportError.invalidEndpoint }
+            let encoder = JSONEncoder()
+            encoder.outputFormatting = [.sortedKeys, .withoutEscapingSlashes]
+            return try encoder.encode(self)
+        }
+    }
+
+    static func isThreadID(_ id: String) -> Bool {
+        id.utf8.count == 36 && id.utf8.allSatisfy { (48...57).contains($0) || (97...102).contains($0) || $0 == 45 }
+    }
+
+    /// The desktop's code in `{"error": "agent-artifact:…"}`, or nil for anything else.
+    static func failureCode(_ data: Data) -> String? {
+        struct Failure: Decodable { let error: String }
+        guard data.count <= 1024, let code = (try? JSONDecoder().decode(Failure.self, from: data))?.error,
+              code.hasPrefix("agent-artifact:"), code.utf8.count <= 80,
+              code.dropFirst(15).utf8.allSatisfy({ (97...122).contains($0) || $0 == 45 }) else { return nil }
+        return code
     }
 }

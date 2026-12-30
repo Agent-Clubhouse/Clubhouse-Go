@@ -87,6 +87,7 @@ struct CompanionAgentArtifactListView: View {
             for await change in changes {
                 switch change.action {
                 case .published, .deleted: await load(scope)
+                case .comments: break
                 case .data, .cleared:
                     if case .ready(let scope, let items) = state { state = .ready(scope, AnnexAgentArtifact.Summary.applying(change, to: items)) }
                 }

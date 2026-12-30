@@ -2537,6 +2537,18 @@ import ClubhouseTransport
         return reply
     }
 
+    /// The names behind this computer's agent ids, from its catalog.
+    private func artifactPeople(on hostID: String) -> CompanionArtifactPeople {
+        guard let host = hosts[hostID] else { return .init() }
+        var people = CompanionArtifactPeople()
+        for agent in host.allAgents where !agent.isQuick {
+            people.agents[agent.id.agentID] = .init(agentID: agent.id.agentID, projectID: agent.id.projectID,
+                                                    name: agent.name, wakeIfSleeping: false)
+        }
+        if let id = host.dispatcher?.agent?.id.agentID { people.dispatcherIDs = [id] }
+        return people
+    }
+
     private func transport(for hostID: String) throws -> any AnnexTransporting {
         guard let transport = transports[hostID] else { throw CompanionServiceError.unavailable("This computer is not paired.") }
         return transport
@@ -4813,6 +4825,34 @@ import ClubhouseTransport
         case .persistenceFailed: return "Could not read or save computer access on this device. Try again."
         default: return "The computer connection could not complete. Reconnect and try again."
         }
+    }
+}
+
+/// Artifact comments, for computers that offer them. An older one is never asked.
+extension CompanionLiveService: CompanionArtifactCommentService {
+    func agentArtifactCommentsSupported(for scope: CompanionAgentArtifactScope) -> Bool {
+        agentArtifactScope(for: scope.target) == scope && capabilities[scope.target.hostID]?.supportsAgentArtifactComments == true
+    }
+
+    private func commentReply(_ request: AnnexAgentArtifact.Request, scope: CompanionAgentArtifactScope) async throws -> AnnexAgentArtifact.Reply {
+        guard agentArtifactCommentsSupported(for: scope) else { throw AnnexTransportError.unsupportedCapability("agentArtifactComments") }
+        return try await agentArtifact(request, scope: scope)
+    }
+
+    func agentArtifactComments(_ request: CompanionArtifactCommentRequest,
+                               scope: CompanionAgentArtifactScope) async throws -> CompanionArtifactCommentResult {
+        let reply = try await commentReply(request.wire, scope: scope)
+        guard let result = CompanionArtifactCommentResult(reply, people: artifactPeople(on: scope.target.hostID)) else {
+            throw AnnexTransportError.malformedResponse
+        }
+        return result
+    }
+
+    func agentArtifactMentionDirectory(_ scope: CompanionAgentArtifactScope) async throws -> CompanionArtifactMentionDirectory? {
+        guard case .mentionTargets(let targets) = try await commentReply(.mentionTargets, scope: scope) else {
+            throw AnnexTransportError.malformedResponse
+        }
+        return CompanionArtifactMentionDirectory(targets, scope: scope.target)
     }
 }
 

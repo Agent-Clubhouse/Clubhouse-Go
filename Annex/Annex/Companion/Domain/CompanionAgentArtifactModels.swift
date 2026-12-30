@@ -97,7 +97,7 @@ nonisolated struct CompanionAgentArtifactSelection: Sendable {
     init(_ item: AnnexAgentArtifact.Summary) {
         id = item.id
         title = CompanionAgentArtifactSnapshot.title(item.title)
-        versions = item.versions.sorted(by: >)
+        versions = AnnexAgentArtifact.Summary.versionsNewestFirst(item.versions)
         version = item.latestVersion
         latest = item.latestVersion
         digest = item.latest.digest
@@ -122,9 +122,9 @@ nonisolated struct CompanionAgentArtifactSelection: Sendable {
             title = CompanionAgentArtifactSnapshot.title(change.title)
             latest = change.latestVersion
             latestDigest = change.digest
-            versions = change.versions.sorted(by: >)
+            versions = AnnexAgentArtifact.Summary.versionsNewestFirst(change.versions)
             offer = latest
-        case .data, .cleared: break
+        case .data, .cleared, .comments: break
         }
     }
 }

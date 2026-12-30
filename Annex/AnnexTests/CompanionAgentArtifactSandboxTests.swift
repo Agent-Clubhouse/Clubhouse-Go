@@ -383,6 +383,9 @@ import ClubhouseTransport
         }
         // A scrolled page still resolves the element under the document point.
         let web = try XCTUnwrap(view)
+        // WebKit reports the page's height to the scroll view a little after it renders.
+        for _ in 0..<100 where web.scrollView.contentSize.height <= 2500 { try await Task.sleep(for: .milliseconds(50)) }
+        XCTAssertGreaterThan(web.scrollView.contentSize.height, 2500)
         web.scrollView.contentOffset.y = web.scrollView.contentSize.height - web.scrollView.bounds.height
         try await wait("window.scrollY > 2000")
         let far = try await observe(20, 3010)

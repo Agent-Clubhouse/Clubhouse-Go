@@ -7,6 +7,8 @@ import ClubhouseTransport
 /// separate allowlist (`scripts/ci/linux/scope.json`) and does not copy `specs/`.
 public enum BehaviorSpecFixtures {
     public static let sourceCommit = "feb854667145a50719967bf480204c711662ee94"
+    /// Desktop PR #6807, which added the artifact comments spec and the phone routes it describes.
+    public static let artifactCommentsSourceCommit = "cb9062b783b354fc4800284be5fd67203c5402a2"
 
     public struct DomainEntry: Sendable, Equatable {
         public let domain: String
@@ -14,13 +16,17 @@ public enum BehaviorSpecFixtures {
         public let wave: Int
         public let features: [String]
         public let fixture: String
+        /// The Desktop commit these files were copied from.
+        public let sourceCommit: String
 
-        public init(domain: String, name: String, wave: Int, features: [String], fixture: String) {
+        public init(domain: String, name: String, wave: Int, features: [String], fixture: String,
+                    sourceCommit: String = BehaviorSpecFixtures.sourceCommit) {
             self.domain = domain
             self.name = name
             self.wave = wave
             self.features = features
             self.fixture = fixture
+            self.sourceCommit = sourceCommit
         }
     }
 
@@ -63,6 +69,14 @@ public enum BehaviorSpecFixtures {
                 "artifact-preview-isolation.feature"
             ],
             fixture: "files-galleries-and-html-previews.json"
+        ),
+        .init(
+            domain: "09",
+            name: "artifact-comments-and-ordering",
+            wave: 2,
+            features: ["artifact-comments-and-ordering.feature"],
+            fixture: "artifact-comments-and-ordering.json",
+            sourceCommit: artifactCommentsSourceCommit
         ),
         .init(
             domain: "10",

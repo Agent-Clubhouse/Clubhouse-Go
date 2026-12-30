@@ -26,6 +26,44 @@ struct CompanionAgentArtifactViewer: View {
     @State private var card: CommentCard?
     @State private var threads: [CompanionArtifactThread] = []
     @State private var threadsFailed = false
+    @State private var threadsRevision = 0
+    /// The desktop's own list of agents. Until it answers, the phone's catalog stands in.
+    @State private var directory: CompanionArtifactMentionDirectory?
+    /// Who a post didn't reach, by thread.
+    @State private var notices: [String: String] = [:]
+
+    /// Comments load again for another artifact, after a change on the desktop, and when the connection returns.
+    private struct ThreadsKey: Equatable {
+        let artifactID: String
+        let revision: Int
+        let connected, supported: Bool
+    }
+    private var isConnected: Bool { store.hosts.first { $0.id == scope.target.hostID }?.connection == .connected }
+    private var threadsKey: ThreadsKey {
+        .init(artifactID: selection.id, revision: threadsRevision, connected: isConnected, supported: commentsSupported)
+    }
+    private struct DirectoryKey: Equatable {
+        let card: String?
+        let connected: Bool
+    }
+    /// Agents sleep and wake, so each card that can mention them asks again. Moving a draft isn't another card.
+    private var directoryKey: DirectoryKey {
+        let id: String? = switch card {
+        case .compose(let draft, _, _, _): draft.uuidString
+        case .thread(let id): id
+        case .threads, nil: nil
+        }
+        return .init(card: id, connected: isConnected)
+    }
+    private var candidates: [CompanionArtifactMentionCandidate] {
+        if let directory, !directory.candidates.isEmpty { return directory.candidates }
+        return store.agentArtifactMentionCandidates(for: scope.target)
+    }
+    private var dispatcherName: String { directory?.dispatcherName ?? store.agentArtifactDispatcherName(for: scope.target) }
+    private var assignLabel: String? {
+        if let directory { return directory.assignLabel }
+        return CompanionArtifactMentionDirectory.assignLabel(store.agentArtifactDispatcherName(for: scope.target))
+    }
 
     private enum CommentCard: Equatable {
         /// The draft keeps the artifact version it was placed on, even if another version opens behind it.
@@ -33,7 +71,7 @@ struct CompanionAgentArtifactViewer: View {
         case thread(String)
         case threads
     }
-    private var commentsSupported: Bool { !selection.deleted && store.agentArtifactCommentsSupported(for: scope.target) }
+    private var commentsSupported: Bool { !selection.deleted && store.agentArtifactCommentsSupported(for: scope) }
     private var isComposing: Bool { if case .compose = card { true } else { false } }
 
     init(store: CompanionStore, scope: CompanionAgentArtifactScope, items: [AnnexAgentArtifact.Summary], initial: AnnexAgentArtifact.Summary) {
@@ -76,13 +114,15 @@ struct CompanionAgentArtifactViewer: View {
             }
         }
         .overlay(alignment: .bottom) {
-            if commentsSupported { commentOverlay.padding(.horizontal, 10).padding(.vertical, 8) }
+            // An open card keeps its draft through a dropped connection.
+            if commentsSupported || card != nil { commentOverlay.padding(.horizontal, 10).padding(.vertical, 8) }
         }
         .privacySensitive()
         .toolbar(.hidden, for: .navigationBar)
         .interactiveDismissDisabled(isZoomed)
         .task(id: loadID) { await load(loadID) }
-        .task(id: selection.id) { await followThreads(selection.id) }
+        .task(id: threadsKey) { await loadThreads(threadsKey) }
+        .task(id: directoryKey) { await loadDirectory(directoryKey) }
         .task {
             for await change in store.agentArtifactChanges(scope) {
                 selection.receive(change)
@@ -91,6 +131,8 @@ struct CompanionAgentArtifactViewer: View {
                     if let fresh = try? await store.agentArtifacts(scope) { items = AnnexAgentArtifact.Summary.refreshing(items, with: fresh) }
                 } else {
                     items = AnnexAgentArtifact.Summary.applying(change, to: items)
+                    // Clearing an artifact clears its comments too.
+                    if change.artifactId == selection.id, change.action == .comments || change.action == .cleared { threadsRevision += 1 }
                 }
             }
         }
@@ -120,6 +162,7 @@ struct CompanionAgentArtifactViewer: View {
                             card = nil
                             threads = []
                             threadsFailed = false
+                            notices = [:]
                             commenting = false
                             reload()
                         }
@@ -234,15 +277,13 @@ struct CompanionAgentArtifactViewer: View {
     @ViewBuilder private var commentOverlay: some View {
         switch card {
         case .compose(let draft, let artifactID, let version, let anchor):
-            CompanionArtifactCommentDraftCard(anchor: anchor, version: version,
-                                              candidates: store.agentArtifactMentionCandidates(for: scope.target),
-                                              dispatcherName: store.agentArtifactDispatcherName(for: scope.target)) { id, body in
-                let thread = try await store.postAgentArtifactComment(
+            CompanionArtifactCommentDraftCard(anchor: anchor, version: version, candidates: candidates, assignLabel: assignLabel) { id, body in
+                let post = try await store.postAgentArtifactComment(
                     .create(id: id, artifactID: artifactID, version: version, anchor: anchor, body: body), scope: scope)
                 guard selection.id == artifactID else { return }
-                threads = CompanionArtifactThread.merging(thread, into: threads)
+                show(post)
                 commenting = false
-                card = .thread(thread.id)
+                card = .thread(post.threadID)
             } cancel: {
                 commenting = false
                 card = nil
@@ -250,11 +291,11 @@ struct CompanionAgentArtifactViewer: View {
             .id(draft)
         case .thread(let id):
             if let thread = threads.first(where: { $0.id == id }) {
-                CompanionArtifactThreadCard(thread: thread, dispatcherName: store.agentArtifactDispatcherName(for: scope.target),
-                                            candidates: store.agentArtifactMentionCandidates(for: scope.target)) { id, body in
-                    let updated = try await store.postAgentArtifactComment(
+                CompanionArtifactThreadCard(thread: thread, dispatcherName: dispatcherName, candidates: candidates,
+                                            notice: notices[id]) { id, body in
+                    let post = try await store.postAgentArtifactComment(
                         .reply(id: id, artifactID: thread.artifactID, threadID: thread.id, body: body), scope: scope)
-                    if selection.id == thread.artifactID { threads = CompanionArtifactThread.merging(updated, into: threads) }
+                    if selection.id == thread.artifactID { show(post) }
                 } back: {
                     card = .threads
                 } close: {
@@ -264,7 +305,7 @@ struct CompanionAgentArtifactViewer: View {
             }
         case .threads:
             CompanionArtifactThreadsCard(threads: threads, failed: threadsFailed) { card = .thread($0) } retry: {
-                Task { await loadThreads(selection.id) }
+                threadsRevision += 1
             } close: { card = nil }
         case nil:
             if commenting, ready {
@@ -288,21 +329,31 @@ struct CompanionAgentArtifactViewer: View {
         }
     }
 
-    private func followThreads(_ id: String) async {
-        guard commentsSupported else { return }
-        let changes = store.agentArtifactCommentChanges(scope)
-        await loadThreads(id)
-        for await changed in changes where changed == id { await loadThreads(id) }
+    private func show(_ post: CompanionArtifactPost) {
+        threads = post.merged(into: threads)
+        notices[post.threadID] = post.deliveryNotice
+        // Replaces any load that started before this post and wouldn't have it.
+        threadsRevision += 1
     }
-    private func loadThreads(_ id: String) async {
+
+    /// A newer key cancels this one, so an older answer never replaces a newer one.
+    private func loadThreads(_ key: ThreadsKey) async {
+        guard key.supported, key.connected || threads.isEmpty else { return }
         do {
-            let loaded = try await store.agentArtifactThreads(scope, artifactID: id)
-            guard selection.id == id, !Task.isCancelled else { return }
+            let loaded = try await store.agentArtifactThreads(scope, artifactID: key.artifactID)
+            guard threadsKey == key, !Task.isCancelled else { return }
             threads = loaded
             threadsFailed = false
+            // Cleared on the desktop while it was open here.
+            if case .thread(let id) = card, !loaded.contains(where: { $0.id == id }) { card = nil }
         } catch {
-            if selection.id == id, !Task.isCancelled { threadsFailed = true }
+            if threadsKey == key, !Task.isCancelled { threadsFailed = true }
         }
+    }
+
+    private func loadDirectory(_ key: DirectoryKey) async {
+        guard key.card != nil, commentsSupported else { return }
+        if let loaded = await store.agentArtifactMentionDirectory(scope), !Task.isCancelled { directory = loaded }
     }
 
     private func reload() {

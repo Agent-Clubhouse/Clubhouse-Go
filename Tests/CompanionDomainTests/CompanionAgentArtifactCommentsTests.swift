@@ -90,6 +90,16 @@ import Testing
         let long = try #require(try anchor(String(repeating: "wave ", count: 60)).excerpt)
         #expect(long.count <= 90 && long.hasSuffix("…"))
         #expect(!long.contains("#chart"))
+        // Page text that merely looks a little like markup stays.
+        for text in ["#1 in sales", "Temp > 20 > ok!", "[draft] Intro", "div", "a:b"] { #expect(try anchor(text).excerpt == text) }
+        for markup in ["#chart", " #other-id ", "div > span", "[data-id='a']", "p:nth-of-type(2)"] { #expect(try anchor(markup).excerpt == nil) }
+    }
+
+    @Test func anchorsFromADesktopKeepTheirPlaceWhenOutOfBounds() throws {
+        let original = try anchor("Quote")
+        #expect(CompanionArtifactAnchor(original.wire) == original)
+        let odd = AnnexAgentArtifact.Anchor(selector: "", textQuote: "Quote", rect: .init(x: 5, y: 6, width: 7, height: 8))
+        #expect(CompanionArtifactAnchor(odd) == .viewportPoint(x: 5, y: 6))
     }
 
     // MARK: Mentions
@@ -146,6 +156,10 @@ import Testing
         #expect(ids("@cedar look, @Cedar Two too") == ["c1", "c2"])
         #expect(ids("mail a@Cedar or @Cedarwood") == [])
         #expect(ids("@River,") == ["r1"])
+        // As on the desktop: a domain or a longer handle is another name, a full stop isn't.
+        #expect(ids("@Cedar.com @Cedar-bot") == [])
+        #expect(ids("ask @Cedar.") == ["c1"])
+        #expect(ids("@Cedar- now") == ["c1"])
         #expect(ids("@River", ["r2"]) == ["r2"])
         #expect(ids("@River and @River", ["r2", "r1"]) == ["r2", "r1"])
         #expect(ids("@Maple") == [])
@@ -231,34 +245,41 @@ import Testing
     // MARK: Threads
 
     @Test func commentsRepliesAndAgentAnswersShareOneThread() async throws {
-        let (_, store, scope) = try await preview()
+        let (service, store, scope) = try await preview()
         defer { store.shutdown() }
-        #expect(store.agentArtifactCommentsSupported(for: target))
+        #expect(store.agentArtifactCommentsSupported(for: scope))
         #expect(try await store.agentArtifactThreads(scope, artifactID: "tides").isEmpty)
-        let changes = store.agentArtifactCommentChanges(scope)
+        let changes = store.agentArtifactChanges(scope)
         let juniper = CompanionArtifactMention(agentID: "juniper", projectID: "clubhouse", name: "Juniper", wakeIfSleeping: true)
         let create = CompanionArtifactCommentRequest.create(id: "c1", artifactID: "tides", version: 2, anchor: try anchor("High tide"),
             body: .init(text: "@Juniper check this", mentions: [juniper], assignedToDispatcher: true))
-        let thread = try await store.postAgentArtifactComment(create, scope: scope)
+        let created = try await store.postAgentArtifactComment(create, scope: scope)
+        guard case .thread(let thread) = created.entry else { Issue.record("Expected a thread"); return }
         #expect(thread.assignedToDispatcher && thread.mentions == [juniper] && thread.version == 2)
+        // The comment itself, then both answers.
         var seen = 0
-        for await id in changes {
-            #expect(id == "tides")
+        for await change in changes {
+            #expect(change.artifactId == "tides" && change.action == .comments)
             seen += 1
-            if seen == 2 { break }
+            if seen == 3 { break }
         }
         var stored = try #require(try await store.agentArtifactThreads(scope, artifactID: "tides").first)
         #expect(stored.replies.map(\.author.kind) == [.agent, .dispatcher])
         #expect(stored.replies.map(\.author.name) == ["Juniper", "Dispatcher"])
         let reply = CompanionArtifactCommentRequest.reply(id: "r1", artifactID: "tides", threadID: "c1", body: .init(text: "Thanks", mentions: []))
-        stored = try await store.postAgentArtifactComment(reply, scope: scope)
+        let posted = try await store.postAgentArtifactComment(reply, scope: scope)
+        stored = try #require(posted.merged(into: [stored]).first)
         #expect(stored.replies.last?.text == "Thanks" && stored.replies.last?.author == .user)
         // Sending either one again after a lost reply doesn't duplicate it.
         _ = try await store.postAgentArtifactComment(create, scope: scope)
-        stored = try await store.postAgentArtifactComment(reply, scope: scope)
+        #expect(try await store.postAgentArtifactComment(reply, scope: scope) == posted)
+        #expect(posted.merged(into: [stored]) == [stored])
+        stored = try #require(try await store.agentArtifactThreads(scope, artifactID: "tides").first)
         #expect(stored.replies.filter { $0.id == "r1" }.count == 1)
         #expect(try await store.agentArtifactThreads(scope, artifactID: "tides").count == 1)
         #expect(try await store.agentArtifactThreads(scope, artifactID: "orbit").isEmpty)
+        service.previewArtifactChange("tides", action: .cleared)
+        #expect(try await store.agentArtifactThreads(scope, artifactID: "tides").isEmpty)
     }
 
     @Test func failedPostCanBeRetriedAndBlankTextIsRefused() async throws {
@@ -271,10 +292,15 @@ import Testing
         let request = try create("Try")
         await #expect(throws: AnnexTransportError.disconnected) { try await store.postAgentArtifactComment(request, scope: scope) }
         #expect(try await store.agentArtifactThreads(scope, artifactID: "orbit").isEmpty)
-        #expect(try await store.postAgentArtifactComment(request, scope: scope).id == "c")
+        #expect(try await store.postAgentArtifactComment(request, scope: scope).threadID == "c")
         for text in ["", " \n ", String(repeating: "x", count: CompanionArtifactCommentText.maximumBytes + 1)] {
             let bad = try create(text)
             await #expect(throws: AnnexTransportError.commandTooLarge) { try await store.postAgentArtifactComment(bad, scope: scope) }
+        }
+        let crowd = Array(repeating: CompanionArtifactMention(agentID: "a", projectID: "p", name: "A", wakeIfSleeping: false), count: 17)
+        let crowded = CompanionArtifactCommentRequest.create(id: "c", artifactID: "orbit", version: 1, anchor: try anchor(), body: .init(text: "Hi", mentions: crowd))
+        await #expect(throws: AnnexTransportError.rejected(status: 400, code: "agent-artifact:comment-budget")) {
+            try await store.postAgentArtifactComment(crowded, scope: scope)
         }
         let stale = CompanionAgentArtifactScope(target: target, transportID: UUID(), epoch: scope.epoch)
         await #expect(throws: AnnexTransportError.disconnected) { try await store.agentArtifactThreads(stale, artifactID: "orbit") }
@@ -291,17 +317,74 @@ import Testing
         #expect(CompanionArtifactThread.merging(try thread("c", 5, [20]), into: sorted).map(\.id) == ["c", "b", "a"])
     }
 
+    // MARK: Retries
+
+    @Test func anUnchangedDraftKeepsItsRequestID() throws {
+        typealias Attempt = CompanionArtifactCommentAttempt
+        let awake = [candidate("r1", "River"), candidate("c", "Cedar")]
+        let changed = [candidate("r2", "River", sleeping: true), candidate("c", "Cedar", sleeping: true)]
+        let place = Attempt.Draft.Place(version: 1, anchor: try anchor())
+        let draft = Attempt.Draft(text: " @River look ", picked: [], assigned: false, place: place)
+        let first = Attempt.next(for: draft, after: nil, candidates: awake)
+        #expect(first.body.text == "@River look" && first.body.mentions.map(\.agentID) == ["r1"])
+        #expect(first.id.utf8.count <= AnnexAgentArtifact.commentCaps.requestIDBytes)
+
+        // An uncertain failure: the same id and the same body, whatever the agent list says by now.
+        for error in [AnnexTransportError.disconnected, .rateLimited(code: nil, retryAfterSeconds: 1), .rejected(status: 500, code: nil)] as [any Error] + [URLError(.timedOut)] {
+            let failed = try #require(first.failed(with: error))
+            let retry = Attempt.next(for: draft, after: failed, candidates: changed)
+            #expect(retry.id == first.id && retry.body == first.body)
+        }
+        // A refusal saved nothing: the same id, with mentions as they are now.
+        let refused = try #require(first.failed(with: AnnexTransportError.rejected(status: 400, code: "agent-artifact:ambiguous")))
+        let corrected = Attempt.next(for: draft, after: refused, candidates: changed)
+        #expect(corrected.id == first.id && corrected.body.mentions.map(\.agentID) == ["r2"])
+        #expect(first.failed(with: AnnexTransportError.rejected(status: 409, code: "agent-artifact:version-mismatch")) == nil)
+
+        // Any edit is another comment, and so is pointing it somewhere else.
+        let moved = Attempt.Draft.Place(version: 1, anchor: try anchor("Elsewhere"))
+        for other in [Attempt.Draft(text: "@River look!", picked: [], assigned: false, place: place),
+                      .init(text: draft.text, picked: [], assigned: true, place: place),
+                      .init(text: draft.text, picked: [awake[0].id], assigned: false, place: place),
+                      .init(text: draft.text, picked: [], assigned: false, place: moved)] {
+            #expect(Attempt.next(for: other, after: first, candidates: awake).id != first.id)
+        }
+    }
+
+    @Test func failuresAndMissedDeliveriesAreExplained() {
+        typealias Failure = CompanionArtifactCommentFailure
+        let codes = ["denied", "ambiguous", "agent-waiting", "comment", "comment-budget", "anchor", "not-found", "version-mismatch", "rate", "unavailable"]
+        let messages = codes.map { Failure.message(for: AnnexTransportError.rejected(status: 400, code: "agent-artifact:" + $0)) }
+        let generic = Failure.message(for: URLError(.timedOut))
+        #expect(Set(messages + [generic]).count == codes.count + 1)
+        #expect(messages.allSatisfy { !$0.contains("agent-artifact") })
+        #expect(Failure.message(for: AnnexTransportError.forbidden) == messages[0])
+        #expect(Failure.message(for: AnnexTransportError.rejected(status: 418, code: "agent-artifact:new")) == generic)
+
+        func notice(_ outcomes: [(AnnexAgentArtifact.DeliveryOutcome.Status, String?)]) -> String? {
+            let reply = CompanionArtifactReply(id: "r", author: .user, text: "", mentions: [], createdAt: 1)
+            return CompanionArtifactPost(entry: .reply(reply, threadID: "t"), deliveries: outcomes.map {
+                .init(agentId: "a", name: "Cedar", status: $0.0, reason: $0.1)
+            }).deliveryNotice
+        }
+        #expect(notice([]) == nil)
+        #expect(notice([(.delivered, nil), (.wokenAndDelivered, nil)]) == nil)
+        #expect(notice([(.delivered, nil), (.waiting, nil)]) == "Cedar is waiting for an answer, so it wasn’t told.")
+        #expect(notice([(.refused, "remote_target_refused"), (.unavailable, "wake_failed")])
+            == "Cedar is on another computer, so it wasn’t told.\nCedar couldn’t be reached.")
+    }
+
     // MARK: Capability
 
     @Test func commentsOffHidesThemAndKeepsSorting() async throws {
         let (service, store, scope) = try await preview()
         defer { store.shutdown() }
         service.previewArtifactComments(supported: false)
-        #expect(!store.agentArtifactCommentsSupported(for: target))
+        #expect(!store.agentArtifactCommentsSupported(for: scope))
         await #expect(throws: AnnexTransportError.unsupportedCapability("agentArtifactComments")) {
             try await store.agentArtifactThreads(scope, artifactID: "tides")
         }
-        for await _ in store.agentArtifactCommentChanges(scope) { Issue.record("No comment changes without the capability") }
+        #expect(await store.agentArtifactMentionDirectory(scope) == nil)
         #expect(try await store.agentArtifacts(scope).map(\.id) == ["tides", "orbit"])
     }
 
@@ -314,8 +397,7 @@ import Testing
         let h = try await LiveServiceHarness.start(configure: { await $0.setCapability("agentArtifacts", block) })
         defer { h.stop() }
         let scope = try #require(h.store.agentArtifactScope(for: h.target))
-        #expect(!(h.service is any CompanionArtifactCommentService))
-        #expect(!h.store.agentArtifactCommentsSupported(for: h.target))
+        #expect(!h.store.agentArtifactCommentsSupported(for: scope))
         await #expect(throws: AnnexTransportError.unsupportedCapability("agentArtifactComments")) {
             try await h.store.agentArtifactThreads(scope, artifactID: "one")
         }
@@ -324,6 +406,7 @@ import Testing
         await #expect(throws: AnnexTransportError.unsupportedCapability("agentArtifactComments")) {
             try await h.store.postAgentArtifactComment(reply, scope: scope)
         }
-        for await _ in h.store.agentArtifactCommentChanges(scope) { Issue.record("A v1 host has no comment changes") }
+        #expect(await h.store.agentArtifactMentionDirectory(scope) == nil)
+        #expect(await h.transport.artifactRequests.isEmpty)
     }
 }

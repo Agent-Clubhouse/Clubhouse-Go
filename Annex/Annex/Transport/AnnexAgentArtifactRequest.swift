@@ -6,6 +6,18 @@ nonisolated public extension AnnexAgentArtifact {
         case manifest(id: String, version: Int)
         case asset(id: String, version: Int, digest: String, entry: Manifest.Entry, ifNoneMatch: String? = nil)
         case data(id: String, operation: Operation)
+        case mentionTargets
+        case comments(id: String)
+        case createComment(id: String, draft: CommentDraft)
+        case reply(id: String, threadID: String, draft: CommentDraft)
+
+        /// These need `supportsAgentArtifactComments`, not only artifacts.
+        var usesComments: Bool {
+            switch self {
+            case .list, .manifest, .asset, .data: false
+            case .mentionTargets, .comments, .createComment, .reply: true
+            }
+        }
 
         struct Route {
             var path = ["api", "v1", "mobile", "agent-artifacts"]
@@ -49,6 +61,22 @@ nonisolated public extension AnnexAgentArtifact {
                 route.path += [id, "data"]
                 route.body = try operation.body()
                 route.maximumBytes = caps.envelopeBytes
+            case .mentionTargets:
+                route.path.append("mention-targets")
+            case .comments(let id):
+                guard validID(id) else { throw AnnexTransportError.invalidEndpoint }
+                route.path += [id, "comments"]
+                route.maximumBytes = commentCaps.listBytes
+            case .createComment(let id, let draft):
+                guard validID(id) else { throw AnnexTransportError.invalidEndpoint }
+                route.path += [id, "comments"]
+                route.body = try draft.body(isReply: false)
+                route.maximumBytes = caps.envelopeBytes
+            case .reply(let id, let threadID, let draft):
+                guard validID(id), isThreadID(threadID) else { throw AnnexTransportError.invalidEndpoint }
+                route.path += [id, "comments", threadID, "replies"]
+                route.body = try draft.body(isReply: true)
+                route.maximumBytes = caps.envelopeBytes
             }
             return route
         }
@@ -57,11 +85,13 @@ nonisolated public extension AnnexAgentArtifact {
         func decode(_ response: AnnexHTTPResponse) throws -> Reply {
             if response.status == 304, case .asset(_, _, _, _, .some) = self, response.data.isEmpty { return .notModified }
             guard response.status == 200 else {
+                let code = failureCode(response.data)
                 switch response.status {
-                case 403: throw AnnexTransportError.forbidden
-                case 404: throw AnnexTransportError.rejected(status: 404, code: "agent-artifact:not-found")
-                case 409: throw AnnexTransportError.rejected(status: 409, code: "agent-artifact:version-mismatch")
-                default: throw AnnexTransportError.rejected(status: response.status, code: nil)
+                case 403 where !usesComments || code == nil: throw AnnexTransportError.forbidden
+                case 404: throw AnnexTransportError.rejected(status: 404, code: code ?? "agent-artifact:not-found")
+                case 409: throw AnnexTransportError.rejected(status: 409, code: code ?? "agent-artifact:version-mismatch")
+                case 429: throw AnnexTransportError.rateLimited(code: code, retryAfterSeconds: response.retryAfter)
+                default: throw AnnexTransportError.rejected(status: response.status, code: code)
                 }
             }
             let bytes = response.data
@@ -77,6 +107,22 @@ nonisolated public extension AnnexAgentArtifact {
                 return .asset(bytes, etag: response.etag)
             case .data(_, let operation):
                 return .data(try operation.reply(Operation.decodeJSON(bytes)))
+            case .mentionTargets:
+                let result = try JSONDecoder().decode(MentionTargets.self, from: bytes)
+                try result.validate()
+                return .mentionTargets(result)
+            case .comments(let id):
+                let result = try JSONDecoder().decode(Comments.self, from: bytes)
+                try result.validate(id: id)
+                return .comments(result)
+            case .createComment(let id, let draft):
+                let result = try JSONDecoder().decode(CreatedComment.self, from: bytes)
+                try result.validate(id: id, draft: draft)
+                return .createdComment(result)
+            case .reply(let id, let threadID, _):
+                let result = try JSONDecoder().decode(CreatedReply.self, from: bytes)
+                try result.validate(id: id, threadID: threadID)
+                return .createdReply(result)
             }
         }
         #endif
@@ -88,5 +134,9 @@ nonisolated public extension AnnexAgentArtifact {
         case asset(Data, etag: String?)
         case notModified
         case data(AnnexJSON)
+        case mentionTargets(MentionTargets)
+        case comments(Comments)
+        case createdComment(CreatedComment)
+        case createdReply(CreatedReply)
     }
 }

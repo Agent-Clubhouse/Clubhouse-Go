@@ -512,6 +512,7 @@ nonisolated public struct AnnexCapabilities: Decodable, Sendable {
     }
     public let agentArtifacts: AgentArtifacts?
     public var supportsAgentArtifacts: Bool { controlAvailable == true && agentArtifacts?.isSupported == true }
+    public var supportsAgentArtifactComments: Bool { controlAvailable == true && agentArtifacts?.supportsComments == true }
     public let richContent: RichContent?
     public var supportsZIPListing: Bool { richContent?.enabled == true && richContent?.zipListing?.version == 1 && richContent?.zipListing?.caps.isSupported == true }
     public struct CommandReceipts: Decodable, Sendable {

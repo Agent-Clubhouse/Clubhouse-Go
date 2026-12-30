@@ -285,10 +285,13 @@ public actor AnnexTransport: AnnexTransporting {
         }
         return request
     }
-    /// One pinned request. No retry or command replay for worksheet writes.
+    /// One pinned request. No retry or command replay for worksheet writes or comments.
     public func agentArtifact(_ operation: AnnexAgentArtifact.Request) async throws -> AnnexAgentArtifact.Reply {
-        guard let witness = capabilities, witness.supportsAgentArtifacts else {
-            throw AnnexTransportError.unsupportedCapability("agentArtifacts")
+        func supports(_ capabilities: AnnexCapabilities?) -> Bool {
+            (operation.usesComments ? capabilities?.supportsAgentArtifactComments : capabilities?.supportsAgentArtifacts) == true
+        }
+        guard let witness = capabilities, supports(witness) else {
+            throw AnnexTransportError.unsupportedCapability(operation.usesComments ? "agentArtifactComments" : "agentArtifacts")
         }
         let current = generation
         let route = try operation.route()
@@ -304,7 +307,7 @@ public actor AnnexTransport: AnnexTransporting {
         func checkAuthority() throws {
             try Task.checkCancellation()
             guard generation == current, capabilities?.epoch == witness.epoch,
-                  capabilities?.supportsAgentArtifacts == true else { throw AnnexTransportError.disconnected }
+                  supports(capabilities) else { throw AnnexTransportError.disconnected }
         }
         try checkAuthority()
         let response = try await route.asset
