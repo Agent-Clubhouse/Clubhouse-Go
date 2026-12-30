@@ -35,6 +35,8 @@ import ClubhouseTransport
     var supportsComments = true
     /// Tests and the failure preview: how many posts to refuse before one works.
     var failingPosts = 0
+    /// The failure preview: a Tide Almanac version that can’t be read.
+    var unreadableVersion: Int?
 
     func scope(_ target: CompanionTarget) -> CompanionAgentArtifactScope? {
         guard target == CompanionPreviewService.target else { return nil }
@@ -165,7 +167,7 @@ import ClubhouseTransport
             let data = try A.Operation.encode(.object(["version": .integer(1), "artifacts": .array(rows)]))
             return (.list(try A.list(from: data, agentID: agent, projectID: project)), nil)
         case .manifest(let id, let version):
-            guard version > 0, version <= (editions[id] ?? 0) else { throw AnnexTransportError.invalidEndpoint }
+            guard version > 0, version <= (editions[id] ?? 0), id != "tides" || version != unreadableVersion else { throw AnnexTransportError.invalidEndpoint }
             let manifest = try Self.manifest(id: id, version: version, files: Self.files(id: id, version: version),
                                              revision: sheets[id]?.revision ?? 0, generation: sheets[id]?.generation ?? 0,
                                              createdAt: published[id]?[version] ?? Self.epoch)

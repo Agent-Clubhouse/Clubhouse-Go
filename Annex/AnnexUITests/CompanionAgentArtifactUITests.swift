@@ -269,6 +269,33 @@ import XCTest
         waitAndTap(confirm, until: element(app, "artifact-thread-card"))
     }
 
+    func testCommentModeEndsWhenTheArtifactChangesOrFailsToLoad() {
+        let app = open("tides", ["--companion-preview-artifact-v1-failure"])
+        let mode = app.buttons["artifact-comment-mode"], hint = element(app, "artifact-comment-hint")
+        XCTAssertTrue(mode.wait(for: \.isEnabled, toEqual: true, timeout: 25))
+        waitAndTap(mode, until: hint)
+        app.buttons["artifact-versions"].tap()
+        XCTAssertTrue(app.buttons["v1"].waitForExistence(timeout: 5))
+        app.buttons["v1"].tap()
+        XCTAssertTrue(app.buttons["Try again"].waitForExistence(timeout: 10))
+        XCTAssertFalse(hint.exists)
+        XCTAssertFalse(mode.isSelected)
+        app.buttons["artifact-versions"].tap()
+        XCTAssertTrue(app.buttons["v2"].waitForExistence(timeout: 5))
+        app.buttons["v2"].tap()
+        XCTAssertTrue(mode.wait(for: \.isEnabled, toEqual: true, timeout: 20))
+        XCTAssertFalse(hint.exists)
+
+        waitAndTap(mode, until: hint)
+        app.buttons["artifact-title"].tap()
+        XCTAssertTrue(app.buttons["Orbit Studio"].waitForExistence(timeout: 5))
+        app.buttons["Orbit Studio"].tap()
+        XCTAssertTrue(app.buttons["Save tilt"].waitForExistence(timeout: 20))
+        XCTAssertTrue(mode.wait(for: \.isEnabled, toEqual: true, timeout: 20))
+        XCTAssertFalse(hint.exists)
+        XCTAssertFalse(mode.isSelected)
+    }
+
     func testCommentsAreHiddenWithoutTheCapability() {
         let app = open("orbit", ["--companion-preview-artifact-comments-off"])
         XCTAssertTrue(app.buttons["Save tilt"].waitForExistence(timeout: 20))

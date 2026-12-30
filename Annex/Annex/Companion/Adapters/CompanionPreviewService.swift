@@ -55,6 +55,7 @@ import ClubhouseTransport
         let arguments = ProcessInfo.processInfo.arguments
         if arguments.contains("--companion-preview-artifact-comments-off") { fixture.supportsComments = false }
         if arguments.contains("--companion-preview-artifact-comment-failure") { fixture.failingPosts = 1 }
+        if arguments.contains("--companion-preview-artifact-v1-failure") { fixture.unreadableVersion = 1 }
         #endif
         return fixture
     }()

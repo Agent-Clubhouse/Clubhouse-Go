@@ -119,6 +119,8 @@ struct CompanionAgentArtifactViewer: View {
                             selection = CompanionAgentArtifactSelection(item)
                             card = nil
                             threads = []
+                            threadsFailed = false
+                            commenting = false
                             reload()
                         }
                     } label: {
@@ -195,7 +197,7 @@ struct CompanionAgentArtifactViewer: View {
                commenting: commenting && commentsSupported, marksObservation: isComposing, observed: { if owner == loadID { compose(at: $0) } },
                changes: { store.agentArtifactChanges(scope) }, ready: { if loadID == owner { ready = true } },
                zoomed: { isZoomed = $0 }, external: { link = $0 }, remote: { remote = true },
-               failed: { if owner == loadID { failed = true; ready = false; self.snapshot = nil; capture = nil } })
+               failed: { if owner == loadID { failed = true; ready = false; commenting = false; self.snapshot = nil; capture = nil } })
                 .id(owner)
                 // The card moves above its own keyboard; the page behind it shouldn't resize.
                 .ignoresSafeArea(card == nil ? .container : .all, edges: .bottom)
@@ -265,7 +267,7 @@ struct CompanionAgentArtifactViewer: View {
                 Task { await loadThreads(selection.id) }
             } close: { card = nil }
         case nil:
-            if commenting {
+            if commenting, ready {
                 Text("Tap where you want to comment")
                     .font(.subheadline.weight(.medium)).padding(.horizontal, 14).padding(.vertical, 9)
                     .background(.regularMaterial, in: Capsule())
@@ -323,7 +325,7 @@ struct CompanionAgentArtifactViewer: View {
             remote = result.declaresRemoteContent
             snapshot = result
         } catch {
-            if owner == loadID, !Task.isCancelled { failed = true }
+            if owner == loadID, !Task.isCancelled { failed = true; commenting = false }
         }
     }
 

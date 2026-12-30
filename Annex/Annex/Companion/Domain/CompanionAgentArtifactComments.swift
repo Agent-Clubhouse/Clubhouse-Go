@@ -283,8 +283,9 @@ enum CompanionArtifactMentionParser {
         guard !query.isEmpty else { return candidates }
         guard query.first?.isWhitespace == false else { return [] }
         // "@Cedar " is finished, even if another agent is called "Cedar Two".
-        guard !candidates.contains(where: { nameEnd($0.name, in: query, at: query.startIndex) != nil && query.count > $0.name.count })
-        else { return [] }
+        guard !candidates.contains(where: { candidate in
+            nameEnd(candidate.name, in: query, at: query.startIndex).map { $0 < query.endIndex } ?? false
+        }) else { return [] }
         func rank(_ name: String) -> Int? {
             if name.range(of: query, options: folding.union(.anchored)) != nil { return 0 }
             let laterWord = name.indices.contains { index in
@@ -309,18 +310,40 @@ enum CompanionArtifactMentionParser {
         return (result, String.Index(utf16Offset: before.utf16.count, in: result))
     }
 
+    /// For each `@Name` in the text, every agent it could mean.
+    private static func occurrences(in text: String, candidates: [CompanionArtifactMentionCandidate]) -> [[CompanionArtifactMentionCandidate]] {
+        text.indices.compactMap { at in
+            guard opensMention(at, in: text) else { return nil }
+            let start = text.index(after: at)
+            let named = candidates.compactMap { candidate in nameEnd(candidate.name, in: text, at: start).map { (candidate, $0) } }
+            // "@Cedar Two" is Cedar Two, not Cedar.
+            guard let longest = named.map(\.1).max() else { return nil }
+            return named.filter { $0.1 == longest }.map(\.0)
+        }
+    }
+
+    /// Forgets picks whose `@Name` is no longer in the text, oldest first, so a deleted mention can't decide what the same
+    /// name means later. Call on every edit. A pick missing from `candidates` stays: its computer may be reconnecting.
+    static func prune(_ picked: [CompanionTarget], for text: String,
+                      candidates: [CompanionArtifactMentionCandidate]) -> [CompanionTarget] {
+        guard !picked.isEmpty else { return picked }
+        var open = occurrences(in: text, candidates: candidates).map { Set($0.map(\.id)) }
+        let known = Set(candidates.map(\.id))
+        return picked.reversed().filter { id in
+            guard known.contains(id) else { return true }
+            guard let index = open.firstIndex(where: { $0.contains(id) }) else { return false }
+            open.remove(at: index)
+            return true
+        }.reversed()
+    }
+
     /// The agents named in the finished text. Names picked from the list win when several agents share one; a name typed
     /// by hand counts only when it can mean a single agent.
     static func resolve(_ text: String, picked: [CompanionTarget],
                         candidates: [CompanionArtifactMentionCandidate]) -> [CompanionArtifactMention] {
         var unused = picked
         var found: [CompanionArtifactMentionCandidate] = []
-        for at in text.indices where opensMention(at, in: text) {
-            let start = text.index(after: at)
-            let named = candidates.filter { nameEnd($0.name, in: text, at: start) != nil }
-            // "@Cedar Two" is Cedar Two, not Cedar.
-            guard let longest = named.map(\.name.count).max() else { continue }
-            let same = named.filter { $0.name.count == longest }
+        for same in occurrences(in: text, candidates: candidates) {
             let local = same.filter(\.isCurrentProject)
             let choice: CompanionArtifactMentionCandidate?
             if let index = unused.firstIndex(where: { id in same.contains { $0.id == id } }) {

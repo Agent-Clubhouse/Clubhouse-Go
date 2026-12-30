@@ -162,6 +162,7 @@ private struct CompanionArtifactCommentComposer<Content: View>: View {
     @State private var picked: [CompanionTarget] = []
     @State private var assigned = false
     @State private var posting = false
+    @State private var postTask: Task<Void, Never>?
     @State private var failed = false
     @State private var attempt: (id: String, body: CompanionArtifactCommentText)?
 
@@ -208,6 +209,8 @@ private struct CompanionArtifactCommentComposer<Content: View>: View {
             // On a landscape phone there is only room for the names while one is being picked.
             if showsActions, options.isEmpty || verticalSizeClass != .compact { actions }
         }
+        .onChange(of: text) { picked = CompanionArtifactMentionParser.prune(picked, for: text, candidates: candidates) }
+        .onDisappear { postTask?.cancel() }
         .onAppear {
             // iOS 26 can place an initially nil selection inside the first grapheme on focus.
             if selection == nil { selection = TextSelection(insertionPoint: text.endIndex) }
@@ -320,15 +323,16 @@ private struct CompanionArtifactCommentComposer<Content: View>: View {
         attempt = (id, body)
         posting = true
         failed = false
-        Task {
-            defer { posting = false }
+        postTask = Task {
+            defer { posting = false; postTask = nil }
             do {
                 try await post(id, body)
                 text = ""; picked = []; attempt = nil
                 selection = TextSelection(insertionPoint: text.endIndex)
                 focused = false
             } catch {
-                failed = true
+                // Leaving the card isn't a failed post.
+                if !(error is CancellationError), !Task.isCancelled { failed = true }
             }
         }
     }

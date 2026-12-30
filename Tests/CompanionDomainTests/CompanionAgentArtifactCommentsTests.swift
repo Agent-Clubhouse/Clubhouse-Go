@@ -157,6 +157,50 @@ import Testing
             == [.init(agentID: "c2", projectID: "clubhouse", name: "Cedar Two", wakeIfSleeping: true)])
     }
 
+    @Test func deletingAMentionForgetsItsPick() throws {
+        let agents = [candidate("r1", "River"), candidate("r2", "River", project: "website", sleeping: true),
+                      candidate("t", "River Two"), candidate("c", "Cedar")]
+        let (r1, r2, two, cedar) = (agents[0].id, agents[1].id, agents[2].id, agents[3].id)
+        /// Replays the composer: picks append, then every edit prunes.
+        var text = "", picked: [CompanionTarget] = []
+        func edit(_ new: String, picking id: CompanionTarget? = nil) {
+            if let id { picked.append(id) }
+            text = new
+            picked = Parser.prune(picked, for: text, candidates: agents)
+        }
+        func resolved() -> [String] { Parser.resolve(text, picked: picked, candidates: agents).map(\.agentID) }
+
+        // Pick, delete, pick the other agent with the same name.
+        edit("@River ", picking: r2)
+        #expect(resolved() == ["r2"])
+        edit("@")
+        #expect(picked.isEmpty)
+        edit("@River ", picking: r1)
+        #expect(resolved() == ["r1"])
+        // Pick, delete, type the name by hand: it means this project's River again.
+        edit("")
+        edit("@River ", picking: r2)
+        edit("")
+        edit("@River")
+        #expect(picked.isEmpty && resolved() == ["r1"])
+
+        // One occurrence keeps only the newest pick; other names and longer names keep theirs.
+        #expect(Parser.prune([r2, cedar, r1], for: "@River @Cedar", candidates: agents) == [cedar, r1])
+        #expect(Parser.prune([r2, r1], for: "@river and @River", candidates: agents) == [r2, r1])
+        #expect(Parser.prune([r2, two], for: "@River Two", candidates: agents) == [two])
+        #expect(Parser.prune([r2], for: "a@River @Riverside", candidates: agents) == [])
+        // With the computer's agents briefly unavailable, typing doesn't lose a pick.
+        #expect(Parser.prune([r2], for: "@River x", candidates: []) == [r2])
+    }
+
+    @Test func finishedNamesAreFoundWhenCaseFoldingChangesTheirLength() {
+        let agents = [candidate("1", "Strasse"), candidate("2", "Strasse Two")]
+        // "ß" folds to "ss", so the finished query has fewer or as many characters as the name.
+        #expect("Straße".range(of: "Strasse", options: [.caseInsensitive, .diacriticInsensitive, .anchored]) != nil)
+        #expect(Parser.matches("Straße ", in: agents).isEmpty)
+        #expect(!Parser.matches("Strasse", in: agents).isEmpty)
+    }
+
     @Test func candidatesAreDurableAgentsOnTheArtifactsComputer() async throws {
         let (_, store, _) = try await preview()
         defer { store.shutdown() }
