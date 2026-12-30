@@ -34,6 +34,41 @@ nonisolated public enum AnnexAgentArtifact {
         public let versions: [Int]
         public let latestVersion: Int
         public let latest: Latest
+        /// The last edit of any kind, when the desktop reports one. v1 payloads omit it.
+        public var updatedAt: Int64? = nil
+        public var lastEditedAt: Int64 { max(updatedAt ?? latest.createdAt, latest.createdAt) }
+
+        public static func mostRecentlyEditedFirst(_ items: [Self]) -> [Self] {
+            items.sorted { lhs, rhs in
+                if lhs.lastEditedAt != rhs.lastEditedAt { return lhs.lastEditedAt > rhs.lastEditedAt }
+                if lhs.latest.createdAt != rhs.latest.createdAt { return lhs.latest.createdAt > rhs.latest.createdAt }
+                return lhs.artifactId < rhs.artifactId
+            }
+        }
+
+        /// Moves an artifact whose worksheet just changed to the top without another listing request.
+        /// Ordered by event arrival, so clock differences between the phone and the desktop don't matter.
+        public static func applying(_ change: Change, to items: [Self]) -> [Self] {
+            guard change.action == .data || change.action == .cleared,
+                  let index = items.firstIndex(where: { $0.artifactId == change.artifactId }) else { return items }
+            let newest = items.map(\.lastEditedAt).max() ?? 0
+            var items = items
+            if items[index].lastEditedAt < newest || items.filter({ $0.lastEditedAt == newest }).count > 1 {
+                items[index].updatedAt = newest < .max ? newest + 1 : newest
+            }
+            return mostRecentlyEditedFirst(items)
+        }
+
+        /// A fresh listing from a desktop that omits `updatedAt` keeps the edits seen while it was open.
+        public static func refreshing(_ items: [Self], with fresh: [Self]) -> [Self] {
+            let known = Dictionary(items.map { ($0.artifactId, $0.updatedAt) }, uniquingKeysWith: { first, _ in first })
+            return mostRecentlyEditedFirst(fresh.map { item in
+                var item = item
+                item.updatedAt = item.updatedAt ?? known[item.artifactId] ?? nil
+                return item
+            })
+        }
+
         public struct Latest: Codable, Sendable, Equatable {
             public let version: Int
             public let title: String

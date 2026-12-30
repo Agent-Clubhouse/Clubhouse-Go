@@ -293,6 +293,11 @@ import Observation
         isShutDown ? nil : service.agentArtifactScope(for: target)
     }
 
+    /// An optional feature the service adopts by conforming to its protocol. Nil when it doesn't, or after shutdown.
+    func serviceFeature<Feature>(_ feature: Feature.Type) -> Feature? {
+        isShutDown ? nil : service as? Feature
+    }
+
     func agentArtifact(_ request: AnnexAgentArtifact.Request, scope: CompanionAgentArtifactScope) async throws -> AnnexAgentArtifact.Reply {
         try Task.checkCancellation()
         guard agentArtifactScope(for: scope.target) == scope else { throw AnnexTransportError.disconnected }

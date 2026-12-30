@@ -93,6 +93,40 @@ nonisolated extension CompanionAgentArtifactPolicy {
         """#
     }
 
+    /// Reads the element under one tap. Called in the client world only, whose DOM prototypes the page can't replace;
+    /// it leaves no global, listener or handler behind. `pageX` and `pageY` are document coordinates.
+    static let anchorObservation = #"""
+        const viewport = window.visualViewport;
+        const x = pageX - (viewport ? viewport.pageLeft - viewport.offsetLeft : window.scrollX);
+        const y = pageY - (viewport ? viewport.pageTop - viewport.offsetTop : window.scrollY);
+        const point = {selector:':root', textQuote:'', x, y, width:0, height:0};
+        const element = document.elementFromPoint(x, y);
+        if (!element || element === document.documentElement || element === document.body) return point;
+        let selector = '';
+        const id = element.getAttribute('id');
+        if (id && id.length <= 128) selector = '#' + CSS.escape(id);
+        if (!selector) for (const key of ['data-testid','data-id','data-key']) {
+          const value = element.getAttribute(key);
+          if (value && value.length <= 128) { selector = '[' + key + '="' + CSS.escape(value) + '"]'; break; }
+        }
+        if (!selector) {
+          const parts = [];
+          for (let node = element, depth = 0; node && depth < 8; depth++, node = node.parentElement) {
+            if (!/^[a-z][a-z0-9-]*$/i.test(node.localName)) return point;
+            let index = 1, sibling = node.previousElementSibling;
+            while (sibling && index < 256) { index++; sibling = sibling.previousElementSibling; }
+            if (sibling) return point;
+            parts.unshift(node.localName + ':nth-child(' + index + ')');
+          }
+          selector = parts.join(' > ');
+        }
+        if (selector.length > 512) return point;
+        const code = element.matches('script,style,template') || element.querySelector('script,style,template');
+        const box = element.getBoundingClientRect();
+        return {selector, textQuote: code ? '' : String(element.textContent || '').slice(0,512),
+                x: box.x, y: box.y, width: box.width, height: box.height};
+        """#
+
     /// The client world has its own DOM wrappers and prototypes. The page cannot replace
     /// closest/href, intercept serialization, or post directly to this handler.
     var navigationScript: String {

@@ -9,9 +9,9 @@ import XCTest
         add(shot)
     }
 
-    private func open(_ id: String) -> XCUIApplication {
+    private func open(_ id: String, _ extra: [String] = []) -> XCUIApplication {
         continueAfterFailure = false
-        let app = launchApp(["--companion-preview-agent-artifacts", "--companion-preview-light"], attempts: 1)
+        let app = launchApp(["--companion-preview-agent-artifacts", "--companion-preview-light"] + extra, attempts: 1)
         let row = app.buttons["artifact-row-\(id)"]
         XCTAssertTrue(row.waitForExistence(timeout: 15))
         XCTAssertFalse(app.buttons["artifact-list-close"].exists)
@@ -121,5 +121,228 @@ import XCTest
         XCTAssertTrue(tides.waitForExistence(timeout: 5))
         tides.tap()
         XCTAssertTrue(app.buttons["Save time"].waitForExistence(timeout: 15))
+    }
+
+    // MARK: Sorting and comments
+
+    private let named = ["--companion-preview-dispatcher", "--companion-preview-named-dispatchers"]
+
+    /// Turns on comment mode and taps the page until the card opens.
+    private func startComment(in app: XCUIApplication, at offset: CGVector = CGVector(dx: 0.35, dy: 0.12)) {
+        let mode = app.buttons["artifact-comment-mode"]
+        XCTAssertTrue(mode.wait(for: \.isEnabled, toEqual: true, timeout: 25))
+        let hint = element(app, "artifact-comment-hint")
+        waitAndTap(mode, until: hint)
+        let input = element(app, "artifact-comment-input")
+        for _ in 0..<3 where !input.exists {
+            app.webViews.firstMatch.coordinate(withNormalizedOffset: offset).tap()
+            _ = input.waitForExistence(timeout: 5)
+        }
+        XCTAssertTrue(input.exists)
+        XCTAssertTrue(element(app, "artifact-comment-card").exists)
+    }
+
+    private func type(_ text: String, into identifier: String, in app: XCUIApplication) {
+        let input = element(app, identifier)
+        XCTAssertTrue(input.waitForExistence(timeout: 5))
+        input.tap()
+        input.typeText(text)
+    }
+
+    /// Text a person could read on the comment card must never be an anchor's selector or a bare tag name.
+    private func assertNoSelectorText(in card: XCUIElement, file: StaticString = #filePath, line: UInt = #line) {
+        let labels = card.staticTexts.allElementsBoundByIndex.map(\.label) + card.buttons.allElementsBoundByIndex.map(\.label)
+        for label in labels {
+            XCTAssertNil(label.range(of: #"nth-child|:root|^#|\[data-| > |^(div|span|section|main|body|canvas|svg|p)$"#, options: .regularExpression),
+                         "Selector text is showing: \(label)", file: file, line: line)
+        }
+    }
+
+    func testArtifactListPickerAndVersionsAreNewestFirst() {
+        let app = open("orbit")
+        app.buttons["Back to artifacts"].tap()
+        let tides = app.buttons["artifact-row-tides"], orbit = app.buttons["artifact-row-orbit"]
+        XCTAssertTrue(orbit.waitForExistence(timeout: 10))
+        XCTAssertLessThan(tides.frame.minY, orbit.frame.minY)
+        orbit.tap()
+        // A worksheet write is an edit, so Orbit Studio moves above Tide Almanac.
+        let save = app.buttons["Save tilt"]
+        XCTAssertTrue(save.waitForExistence(timeout: 20))
+        XCTAssertTrue(app.staticTexts["Worksheet connected · Ready to save"].waitForExistence(timeout: 15))
+        save.tap()
+        XCTAssertTrue(app.staticTexts["Worksheet · 24° saved · Rev 1"].waitForExistence(timeout: 10))
+        app.buttons["artifact-title"].tap()
+        let tidesItem = app.buttons["Tide Almanac"]
+        XCTAssertTrue(tidesItem.waitForExistence(timeout: 5))
+        let orbitItem = app.buttons.matching(NSPredicate(format: "label == 'Orbit Studio'")).allElementsBoundByIndex
+            .map(\.frame).filter { $0.minX >= tidesItem.frame.minX - 40 && abs($0.height - tidesItem.frame.height) < 12 }
+        XCTAssertTrue(orbitItem.contains { $0.minY < tidesItem.frame.minY }, "\(orbitItem) \(tidesItem.frame)")
+        capture("09-picker-order")
+        tidesItem.tap()
+        XCTAssertTrue(app.buttons["Save time"].waitForExistence(timeout: 20))
+        app.buttons["artifact-versions"].tap()
+        XCTAssertTrue(app.buttons["v1"].waitForExistence(timeout: 5))
+        let v1 = app.buttons["v1"].frame.minY
+        XCTAssertTrue(app.buttons.matching(NSPredicate(format: "label == 'v2'")).allElementsBoundByIndex.contains { $0.frame.minY < v1 })
+        app.buttons["v1"].tap()
+        app.buttons["Back to artifacts"].tap()
+        XCTAssertTrue(orbit.waitForExistence(timeout: 10))
+        XCTAssertTrue(waitFor(orbit, NSPredicate { _, _ in orbit.frame.minY < tides.frame.minY }, timeout: 8))
+    }
+
+    func testFloatingCommentThreadReplyAndAgentAnswers() {
+        let app = open("orbit", named)
+        startComment(in: app)
+        let card = element(app, "artifact-comment-card"), confirm = app.buttons["artifact-comment-confirm"]
+        XCTAssertFalse(confirm.isEnabled)
+        assertNoSelectorText(in: card)
+        type("   ", into: "artifact-comment-input", in: app)
+        XCTAssertFalse(confirm.isEnabled)
+        capture("10-comment-card")
+        waitAndTap(app.buttons["artifact-comment-cancel"], untilGone: card)
+        XCTAssertFalse(element(app, "artifact-comment-hint").exists)
+
+        startComment(in: app)
+        type("Make this bolder", into: "artifact-comment-input", in: app)
+        let assign = app.buttons["artifact-assign-dispatcher"].exists ? app.buttons["artifact-assign-dispatcher"] : element(app, "artifact-assign-dispatcher")
+        XCTAssertEqual(assign.label, "Assign to Navi")
+        assign.tap()
+        XCTAssertTrue(confirm.isEnabled)
+        capture("11-comment-assigned")
+        let thread = element(app, "artifact-thread-card")
+        waitAndTap(confirm, until: thread)
+        XCTAssertFalse(card.exists)
+        XCTAssertTrue(app.staticTexts["Assigned to Navi"].waitForExistence(timeout: 5))
+        XCTAssertTrue(element(app, "artifact-reply-dispatcher").waitForExistence(timeout: 10))
+        assertNoSelectorText(in: thread)
+
+        type("Also the title", into: "artifact-reply-input", in: app)
+        app.buttons["artifact-reply-confirm"].tap()
+        XCTAssertTrue(element(app, "artifact-reply-user").waitForExistence(timeout: 10))
+        XCTAssertTrue(element(app, "artifact-reply-agent").waitForExistence(timeout: 10))
+        capture("12-thread")
+        waitAndTap(app.buttons["artifact-thread-close"], untilGone: thread)
+        let threads = app.buttons["artifact-threads-button"]
+        XCTAssertEqual(threads.label, "Comments, 1")
+        let row = app.buttons["artifact-thread-row"]
+        waitAndTap(threads, until: row)
+        assertNoSelectorText(in: element(app, "artifact-threads-card"))
+        capture("13-threads")
+        waitAndTap(row, until: thread)
+    }
+
+    func testMentionPickerListsDurableAgentsAndInsertsTheName() {
+        let app = open("orbit")
+        startComment(in: app)
+        let input = element(app, "artifact-comment-input"), picker = element(app, "artifact-mention-picker")
+        XCTAssertEqual(element(app, "artifact-assign-dispatcher").label, "Assign to Dispatcher")
+        type("mail a@b", into: "artifact-comment-input", in: app)
+        XCTAssertFalse(picker.waitForExistence(timeout: 1))
+        input.typeText(" @")
+        XCTAssertTrue(picker.waitForExistence(timeout: 5))
+        XCTAssertTrue(element(app, "artifact-mention-option-cedar").label.contains("Awake"))
+        for quick in ["lint", "quick-willow", "quick-aspen"] { XCTAssertFalse(element(app, "artifact-mention-option-\(quick)").exists) }
+        input.typeText("JUN")
+        let juniper = element(app, "artifact-mention-option-juniper")
+        XCTAssertTrue(juniper.waitForExistence(timeout: 5))
+        XCTAssertTrue(juniper.label.contains("Will wake"))
+        XCTAssertTrue(element(app, "artifact-mention-option-cedar").waitForNonExistence(timeout: 5))
+        capture("14-mention-picker")
+        waitAndTap(juniper, untilGone: picker)
+        XCTAssertEqual(input.value as? String, "mail a@b @Juniper ")
+        input.typeText("please look")
+        XCTAssertEqual(input.value as? String, "mail a@b @Juniper please look")
+        waitAndTap(app.buttons["artifact-comment-confirm"], until: element(app, "artifact-thread-card"))
+        let answer = element(app, "artifact-reply-agent")
+        XCTAssertTrue(answer.waitForExistence(timeout: 10))
+        XCTAssertTrue(answer.label.contains("Juniper"))
+    }
+
+    func testFailedCommentKeepsTheDraftForRetry() {
+        let app = open("orbit", ["--companion-preview-artifact-comment-failure"])
+        startComment(in: app)
+        type("Keep me", into: "artifact-comment-input", in: app)
+        let confirm = app.buttons["artifact-comment-confirm"]
+        waitAndTap(confirm, until: element(app, "artifact-comment-error"), attempts: 1)
+        XCTAssertEqual(element(app, "artifact-comment-input").value as? String, "Keep me")
+        capture("15-comment-failed")
+        waitAndTap(confirm, until: element(app, "artifact-thread-card"))
+    }
+
+    func testCommentModeEndsWhenTheArtifactChangesOrFailsToLoad() {
+        let app = open("tides", ["--companion-preview-artifact-v1-failure"])
+        let mode = app.buttons["artifact-comment-mode"], hint = element(app, "artifact-comment-hint")
+        XCTAssertTrue(mode.wait(for: \.isEnabled, toEqual: true, timeout: 25))
+        waitAndTap(mode, until: hint)
+        app.buttons["artifact-versions"].tap()
+        XCTAssertTrue(app.buttons["v1"].waitForExistence(timeout: 5))
+        app.buttons["v1"].tap()
+        XCTAssertTrue(app.buttons["Try again"].waitForExistence(timeout: 10))
+        XCTAssertFalse(hint.exists)
+        XCTAssertFalse(mode.isSelected)
+        app.buttons["artifact-versions"].tap()
+        XCTAssertTrue(app.buttons["v2"].waitForExistence(timeout: 5))
+        app.buttons["v2"].tap()
+        XCTAssertTrue(mode.wait(for: \.isEnabled, toEqual: true, timeout: 20))
+        XCTAssertFalse(hint.exists)
+
+        waitAndTap(mode, until: hint)
+        app.buttons["artifact-title"].tap()
+        XCTAssertTrue(app.buttons["Orbit Studio"].waitForExistence(timeout: 5))
+        app.buttons["Orbit Studio"].tap()
+        XCTAssertTrue(app.buttons["Save tilt"].waitForExistence(timeout: 20))
+        XCTAssertTrue(mode.wait(for: \.isEnabled, toEqual: true, timeout: 20))
+        XCTAssertFalse(hint.exists)
+        XCTAssertFalse(mode.isSelected)
+    }
+
+    func testCommentsAreHiddenWithoutTheCapability() {
+        let app = open("orbit", ["--companion-preview-artifact-comments-off"])
+        XCTAssertTrue(app.buttons["Save tilt"].waitForExistence(timeout: 20))
+        XCTAssertFalse(app.buttons["artifact-comment-mode"].exists)
+        XCTAssertFalse(app.buttons["artifact-threads-button"].exists)
+    }
+
+    /// Landscape with the keyboard up, then the largest text size: every control stays on screen and takes a real tap.
+    private func checkCardFits(_ name: String, extra: [String], landscape: Bool) {
+        let app = open("orbit", named + extra)
+        defer { XCUIDevice.shared.orientation = .portrait }
+        if landscape {
+            XCUIDevice.shared.orientation = .landscapeLeft
+            XCTAssertTrue(waitFor(app, NSPredicate { _, _ in app.frame.width > app.frame.height }, timeout: 12))
+        }
+        // XCTest reports controls above a landscape keyboard as not hittable although taps reach them, so tap by position.
+        func tapInside(_ element: XCUIElement, line: UInt = #line) {
+            XCTAssertTrue(element.exists, name, line: line)
+            let frame = element.frame, keyboard = app.keyboards.firstMatch
+            let bottom = keyboard.exists && !keyboard.frame.isEmpty ? min(keyboard.frame.minY, app.frame.maxY) : app.frame.maxY
+            XCTAssertTrue(app.frame.contains(frame), "\(name) \(frame)", line: line)
+            XCTAssertLessThanOrEqual(frame.maxY, bottom + 1, name, line: line)
+            app.coordinate(withNormalizedOffset: .zero).withOffset(CGVector(dx: frame.midX, dy: frame.midY)).tap()
+        }
+        startComment(in: app, at: CGVector(dx: 0.3, dy: 0.3))
+        element(app, "artifact-comment-input").typeText("Fits")
+        capture(name)
+        tapInside(app.buttons["artifact-comment-cancel"])
+        XCTAssertTrue(element(app, "artifact-comment-card").waitForNonExistence(timeout: 5), name)
+        startComment(in: app, at: CGVector(dx: 0.3, dy: 0.3))
+        element(app, "artifact-comment-input").typeText("Fits")
+        tapInside(app.buttons["artifact-comment-confirm"])
+        let close = app.buttons["artifact-thread-close"], input = element(app, "artifact-reply-input")
+        XCTAssertTrue(close.waitForExistence(timeout: 8), name)
+        XCTAssertTrue(element(app, "artifact-reply-agent").waitForExistence(timeout: 8), name)
+        XCTAssertTrue(close.wait(for: \.isHittable, toEqual: true, timeout: 5), name)
+        capture(name + "-thread")
+        input.tap()
+        input.typeText("Again")
+        capture(name + "-reply")
+        tapInside(app.buttons["artifact-reply-confirm"])
+        XCTAssertTrue(element(app, "artifact-reply-user").waitForExistence(timeout: 8), name)
+    }
+
+    func testCommentCardFitsLandscape() { checkCardFits("16-landscape", extra: [], landscape: true) }
+
+    func testCommentCardFitsLargestText() {
+        checkCardFits("17-large-text", extra: ["-UIPreferredContentSizeCategoryName", "UICTContentSizeCategoryAccessibilityXXXL"], landscape: false)
     }
 }
