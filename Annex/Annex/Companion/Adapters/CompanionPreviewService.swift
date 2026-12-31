@@ -300,6 +300,9 @@ import ClubhouseTransport
             if Self.showsReviewedGrants {
                 hosts[0].grantRequests = Self.reviewedGrantRequests
             }
+            if Self.showsImportGrant {
+                hosts[0].grantRequests = Self.importGrantRequests
+            }
             if Self.showsPinnedDecisions {
                 for project in hosts[0].projects.indices {
                     if let index = hosts[0].projects[project].agents.firstIndex(where: { $0.id == Self.target }) {
@@ -1276,7 +1279,7 @@ import ClubhouseTransport
             throw CompanionGrantRequestError.refused("QA permission could not be saved.")
         }
         #endif
-        if Self.showsGrantRequests || Self.showsReviewedGrants { return }
+        if Self.showsGrantRequests || Self.showsReviewedGrants || Self.showsImportGrant { return }
         throw previewError
     }
     func answerGrantRequest(_ request: CompanionGrantRequest, answer: CompanionGrantRequest.Answer, updateMode: AnnexUpdateMode?, clientCommandID: String) async throws {
@@ -1339,10 +1342,12 @@ import ClubhouseTransport
     #if DEBUG
     private static var showsGrantRequests: Bool { ProcessInfo.processInfo.arguments.contains("--companion-preview-grant-requests") }
     private static var showsReviewedGrants: Bool { ProcessInfo.processInfo.arguments.contains("--companion-preview-reviewed-grants") }
+    private static var showsImportGrant: Bool { ProcessInfo.processInfo.arguments.contains("--companion-preview-import-grant") }
     private static var showsPinnedDecisions: Bool { ProcessInfo.processInfo.arguments.contains("--companion-preview-pinned-decisions") }
     #else
     private static let showsGrantRequests = false
     private static let showsReviewedGrants = false
+    private static let showsImportGrant = false
     #endif
     /// River's held Remove device call (Allow once or Decline) and Cedar asking for a lasting permission (Allow or Decline).
     static let grantRequests: [CompanionGrantRequest] = [
@@ -1371,13 +1376,40 @@ import ClubhouseTransport
               agentReview: .object([
                   "importId": .string("import-1"), "projectId": .string("preview-project"), "projectPath": .string("/projects/garden"),
                   "name": .string("Willow"), "templateId": .string("reviewer"), "templateName": .string("Reviewer"),
-                  "settings": .object(["model": .string("default"), "access": .string("ask")]), "connectToDispatcher": .bool(true),
+                  "settings": .object([
+                      "orchestrator": .string("codex-cli"), "model": .string("default"), "effort": .string("medium"), "access": .string("ask"),
+                      "sandbox": .string("workspace-write"), "approvalPolicy": .string("on-request"), "idleSleep": .integer(30),
+                      "orchestration": .object(["orchestrate": .bool(true), "control": .string("ask-before-start"), "maxHelpers": .integer(2)])]),
+                  "setup": .object(["mcps": .array([.string("builtin-mcp-clubhouse")]), "skills": .array([.string("code-review")]),
+                                    "blocks": .array([.string("builtin-block-identity")])]),
+                  "connectToDispatcher": .bool(true),
                   "effects": .array([.string("Create one agent in its own new worktree."), .string("Leave the agent asleep.")])])),
         .init(id: "grant_preview_unavailable", hostID: target.hostID, projectID: target.projectID, kind: .call, agentID: "cedar", agentName: "Cedar",
               actionLabels: ["Delete agents"], whereLabel: "the project", toolName: "delete_agents",
               summary: "Review this request on its computer.", requestedAt: Date().addingTimeInterval(-200),
               expiresAt: Date().addingTimeInterval(86_000), answers: [.decline], reviewUnavailable: true),
     ]
+    /// Cedar importing a repository: the plan the desktop made, which is also the call's arguments.
+    static let importGrantRequests: [CompanionGrantRequest] = {
+        let plan: [String: AnnexJSON] = [
+            "id": .string("import-plan-1"), "agentId": .string("cedar"), "url": .string("https://github.com/example/garden-planner.git"),
+            "defaultBranch": .string("main"), "branch": .string("main"), "commit": .string("4f9c2a7d1e8b3056c9a4d2f7b1e6083a5c7d9e21"),
+            "headCommit": .string("4f9c2a7d1e8b3056c9a4d2f7b1e6083a5c7d9e21"), "destination": .string("/Users/sam/Projects/garden-planner"),
+            "parent": .string("/Users/sam/Projects"), "parentIdentity": .string("16777234:8812345"),
+            "createdAt": .integer(1_798_650_217_550), "expiresAt": .integer(1_798_653_817_550),
+            "effects": .array([.string("Clone into a new folder. An existing folder is never written over."),
+                               .string("Add the clone as a project. No agent is created or started.")])]
+        let arguments = "{\n  \"planId\": \"import-plan-1\",\n  \"destination\": \"/Users/sam/Projects/garden-planner\"\n}"
+        return [.init(id: "grant_preview_import", hostID: target.hostID, projectID: target.projectID, kind: .call, agentID: "cedar", agentName: "Cedar",
+                      actionLabels: ["Add projects"], whereLabel: "projects", toolName: "import_repository",
+                      summary: "Wants to run import_repository, which needs: Add projects on projects.",
+                      detail: "Clone example/garden-planner into a new folder and add it as a project.",
+                      arguments: arguments, reason: "You asked me to bring the garden planner onto this computer.",
+                      allowEffect: "Allow runs this one call when it tries again. Its permissions stay as they are.",
+                      requestedAt: Date().addingTimeInterval(-120), expiresAt: Date().addingTimeInterval(86_000), answers: [.allowOnce, .decline],
+                      actions: ["project.add"], details: "Clone example/garden-planner into a new folder and add it as a project.\n\n" + arguments,
+                      rawArguments: arguments, importReview: .object(plan))]
+    }()
     static var helperRoutingCapability: AnnexCapabilities.HelperRouting? {
         try? AnnexJSON.object([
             "version": .integer(1), "path": .string("/api/v1/mobile/helper-routing"),

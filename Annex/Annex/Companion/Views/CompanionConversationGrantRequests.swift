@@ -189,6 +189,8 @@ struct CompanionConversationGrantRequests: View, Equatable {
     let maximumHeight: CGFloat
     @State private var cardsHeight: CGFloat?
     @State private var showsReview = false
+    /// The requests whose raw details are open in the review.
+    @State private var openRawDetails: Set<String> = []
 
     static func == (lhs: Self, rhs: Self) -> Bool {
         lhs.store === rhs.store && lhs.target == rhs.target && lhs.maximumHeight == rhs.maximumHeight
@@ -214,8 +216,8 @@ struct CompanionConversationGrantRequests: View, Equatable {
                 .accessibilityIdentifier("companion-chat-grant-requests")
             }
         }
-        .sheet(isPresented: $showsReview) {
-            CompanionGrantReviewSheet(content: cards(requests), close: { showsReview = false })
+        .sheet(isPresented: $showsReview, onDismiss: { openRawDetails = [] }) {
+            CompanionGrantReviewSheet(content: cards(requests, inReview: true), close: { showsReview = false })
         }
         .onChange(of: requests.isEmpty) { _, empty in
             if empty { showsReview = false }
@@ -246,7 +248,19 @@ struct CompanionConversationGrantRequests: View, Equatable {
         .padding(.horizontal, 16).padding(.vertical, 6)
     }
 
-    private func cards(_ requests: [CompanionGrantRequest]) -> some View {
+    /// Raw details never grow the tray over the composer: opening them in chat opens the review with them shown.
+    private func rawDetails(_ request: CompanionGrantRequest, inReview: Bool) -> Binding<Bool> {
+        Binding(get: { inReview && openRawDetails.contains(request.slot) }, set: { open in
+            if open {
+                openRawDetails.insert(request.slot)
+                showsReview = true
+            } else {
+                openRawDetails.remove(request.slot)
+            }
+        })
+    }
+
+    private func cards(_ requests: [CompanionGrantRequest], inReview: Bool = false) -> some View {
         VStack(spacing: 12) {
             ForEach(requests) { request in
                 VStack(alignment: .leading, spacing: 8) {
@@ -255,7 +269,8 @@ struct CompanionConversationGrantRequests: View, Equatable {
                     Text(request.agentName).font(.subheadline.weight(.semibold))
                     Text(request.summary).font(.headline)
                         .fixedSize(horizontal: false, vertical: true)
-                    CompanionGrantRequestActions(request: request, store: store, showsOpenChat: false)
+                    CompanionGrantRequestActions(request: request, store: store, showsOpenChat: false,
+                                                 rawDetails: rawDetails(request, inReview: inReview))
                 }
                 .padding(12)
                 .companionFloatingSurface()
@@ -303,14 +318,19 @@ struct CompanionGrantReviewUnavailable: View {
     }
 }
 
-/// The structured reviews a request carries and the host's extra text, all of it: Allow covers everything shown here.
+/// What Allow covers: the structured reviews in plain words, with the request as sent closed below them. A call with no
+/// structured review shows its arguments directly, so a plain call hides nothing.
 struct CompanionGrantReviewContent: View {
     let request: CompanionGrantRequest
+    @Binding var showsRawDetails: Bool
     @Environment(\.companionPalette) private var palette
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
 
     var body: some View {
-        ForEach(CompanionGrantReviewSection.sections(for: request)) { section in
+        let sections = CompanionGrantReviewSection.sections(for: request)
+        let details = request.additionalDetails
+        let arguments = request.isAppUpdate ? nil : request.arguments
+        ForEach(sections) { section in
             VStack(alignment: .leading, spacing: 8) {
                 Text(section.title).font(.subheadline.weight(.semibold)).accessibilityAddTraits(.isHeader)
                 ForEach(Array(section.rows.enumerated()), id: \.offset) { _, row in line(row) }
@@ -331,14 +351,80 @@ struct CompanionGrantReviewContent: View {
             .accessibilityElement(children: .contain)
             .accessibilityIdentifier("grant-review-\(section.id)")
         }
-        if let details = request.additionalDetails {
-            Text(details).font(.caption.monospaced()).textSelection(.enabled)
-                .fixedSize(horizontal: false, vertical: true)
-                .frame(maxWidth: .infinity, alignment: .leading)
-                .companionGrantReviewSurface(palette)
-                .accessibilityLabel("Details: \(details)")
-                .accessibilityIdentifier("grant-request-details")
+        if sections.isEmpty {
+            if let details { detailsText(details).companionGrantReviewSurface(palette) }
+            if let arguments { argumentsText(arguments).companionGrantReviewSurface(palette) }
+        } else {
+            let raw = CompanionGrantReviewSection.rawReview(for: request)
+            if raw != nil || details != nil || arguments != nil {
+                rawDetails(raw: raw, details: details, arguments: arguments)
+            }
         }
+    }
+
+    private func rawDetails(raw: String?, details: String?, arguments: String?) -> some View {
+        VStack(alignment: .leading, spacing: 8) {
+            Button { showsRawDetails.toggle() } label: {
+                HStack(spacing: 8) {
+                    Text("Raw details").font(.subheadline.weight(.semibold))
+                    Spacer(minLength: 0)
+                    Image(systemName: "chevron.right").font(.caption.weight(.semibold))
+                        .rotationEffect(.degrees(showsRawDetails ? 90 : 0))
+                        .accessibilityHidden(true)
+                }
+                .foregroundStyle(.primary)
+                .padding(10)
+                .frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
+                .contentShape(Rectangle())
+            }
+            // Borderless, so a tap elsewhere on a list row can't fire it.
+            .buttonStyle(.borderless)
+            .accessibilityValue(showsRawDetails ? "Expanded" : "Collapsed")
+            .accessibilityHint("Shows or hides the exact raw request data covered by Allow.")
+            .accessibilityIdentifier("grant-review-raw-toggle")
+            if showsRawDetails {
+                VStack(alignment: .leading, spacing: 8) {
+                    if let raw {
+                        heading("Complete review")
+                        Text(raw).font(.caption.monospaced()).textSelection(.enabled)
+                            .fixedSize(horizontal: false, vertical: true)
+                            .accessibilityIdentifier("grant-review-code-complete")
+                    }
+                    if let details {
+                        heading("Details")
+                        detailsText(details)
+                    }
+                    if let arguments {
+                        heading("Arguments")
+                        argumentsText(arguments)
+                    }
+                }
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .padding([.horizontal, .bottom], 10)
+            }
+        }
+        .background(Color(palette.raisedCard), in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+    }
+
+    private func heading(_ text: String) -> some View {
+        Text(text).font(.caption.weight(.semibold)).foregroundStyle(Color(palette.secondaryLabel))
+            .accessibilityAddTraits(.isHeader)
+    }
+
+    private func detailsText(_ details: String) -> some View {
+        Text(details).font(.caption.monospaced()).textSelection(.enabled)
+            .fixedSize(horizontal: false, vertical: true)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .accessibilityLabel("Details: \(details)")
+            .accessibilityIdentifier("grant-request-details")
+    }
+
+    private func argumentsText(_ arguments: String) -> some View {
+        Text(arguments).font(.caption.monospaced()).textSelection(.enabled)
+            .fixedSize(horizontal: false, vertical: true)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .accessibilityLabel("Arguments: \(arguments)")
+            .accessibilityIdentifier("grant-request-arguments")
     }
 
     private func line(_ row: CompanionGrantReviewSection.Row) -> some View {
@@ -348,8 +434,10 @@ struct CompanionGrantReviewContent: View {
         return layout {
             Text(row.label).foregroundStyle(Color(palette.secondaryLabel))
             if !dynamicTypeSize.isAccessibilitySize { Spacer(minLength: 0) }
+            // A long address or path wraps whole: it is what gets approved, so it is never cut off.
             Text(row.value).textSelection(.enabled)
                 .multilineTextAlignment(dynamicTypeSize.isAccessibilitySize ? .leading : .trailing)
+                .fixedSize(horizontal: false, vertical: true)
         }
         .font(.caption)
         .accessibilityElement(children: .combine)
