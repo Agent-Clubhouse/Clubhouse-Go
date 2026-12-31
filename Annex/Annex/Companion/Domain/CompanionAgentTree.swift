@@ -92,16 +92,25 @@ struct CompanionAgentTree: Sendable, Equatable {
             preorder.append(item)
             for child in children[item.index].reversed() { stack.append((child, item.depth + 1)) }
         }
-        var asleep = ordered.map(CompanionHomeLayout.isSleeping)
+        var asleep = ordered.map { CompanionHomeLayout.isSleeping($0) }
         var rollups = Array(repeating: CompanionHelperRollup(), count: ordered.count)
+        var sleepingCount = 0, finishedCount = 0
         for (index, _) in preorder.reversed() {
-            guard let parent = parents[index] else { continue }
+            guard let parent = parents[index] else {
+                // A root's final rollup gives the whole fold size. Quick agents are independent roots.
+                if asleep[index] { sleepingCount += 1 + rollups[index].count }
+                else if CompanionHomeLayout.isFinishedQuick(ordered[index]) { finishedCount += 1 }
+                continue
+            }
             asleep[parent] = asleep[parent] && asleep[index]
             rollups[parent].count += 1 + rollups[index].count
             rollups[parent].needs += (ordered[index].status.needsYou ? 1 : 0) + rollups[index].needs
             rollups[parent].working += (ordered[index].status.dot == .working ? 1 : 0) + rollups[index].working
         }
         var tree = Self(active: [], sleeping: [], finishedQuick: [])
+        tree.active.reserveCapacity(ordered.count - sleepingCount - finishedCount)
+        tree.sleeping.reserveCapacity(sleepingCount)
+        tree.finishedQuick.reserveCapacity(finishedCount)
         var inSleepingFold = false
         for (index, depth) in preorder {
             if depth == 0 { inSleepingFold = asleep[index] }
