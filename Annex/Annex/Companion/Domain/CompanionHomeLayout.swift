@@ -266,13 +266,22 @@ struct CompanionHomeLayout: Sendable, Equatable {
     }
 
     private static func liveAgents(_ entry: CompanionProjectEntry) -> [CompanionAgent] {
-        // Share the usual single project's array until an exited agent needs removing.
-        var live = entry.linkedMembers.isEmpty && entry.host.showsCurrentWork ? entry.project.agents : []
-        for member in entry.linkedMembers where member.host.showsCurrentWork {
-            if live.isEmpty { live = member.project.agents }
-            else { live += member.project.agents }
+        if entry.linkedMembers.isEmpty {
+            guard entry.host.showsCurrentWork else { return [] }
+            var agents = entry.project.agents
+            agents.removeAll(where: CompanionFinishedRuns.hasFinished)
+            return agents
         }
-        live.removeAll(where: CompanionFinishedRuns.hasFinished)
+        // Exclude exited agents before copying across linked projects.
+        var live: [CompanionAgent] = []
+        for member in entry.linkedMembers where member.host.showsCurrentWork {
+            let agents = member.project.agents
+            if live.isEmpty && !agents.contains(where: CompanionFinishedRuns.hasFinished) {
+                live = agents
+            } else {
+                for agent in agents where !CompanionFinishedRuns.hasFinished(agent) { live.append(agent) }
+            }
+        }
         return live
     }
 
