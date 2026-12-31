@@ -71,7 +71,7 @@ nonisolated struct CompanionNeedsYouBannerAgent: Identifiable, Equatable, Sendab
 /// Lightweight identity-only fingerprint for `CompanionSenderResolver`.
 /// Excludes status, subtitle, activity, and capabilities so bystander status ticks skip rebuilding
 /// the 84-agent sender dictionaries altogether.
-nonisolated struct CompanionSenderDirectoryFingerprint: Equatable, Sendable {
+struct CompanionSenderDirectoryFingerprint: Equatable, Sendable {
     struct RemoteHost: Equatable, Sendable {
         var hostID: String
         var hostName: String

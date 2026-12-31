@@ -132,7 +132,7 @@ struct CompanionSenderResolver: Sendable, Equatable {
     private var remote: [String: CompanionSenderIdentity] = [:]
     private var machineNames: [String: String] = [:]
     init(agents: [CompanionAgent]) {
-        self.init(local: agents.map(CompanionSenderIdentity.init(agent:)))
+        self.init(local: agents.map { CompanionSenderIdentity(agent: $0) })
     }
     private init(local: [CompanionSenderIdentity]) {
         // IDs keep the last match. A name resolves only if it occurs exactly once.
