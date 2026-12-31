@@ -781,14 +781,17 @@ import ClubhouseTransport
     func content(_ reference: CompanionContentReference, target: CompanionTarget, maximumBytes: Int) async throws -> CompanionContent {
         try await contentRead(reference, target: target, maximumBytes: maximumBytes)
     }
-    private func contentRead(_ reference: CompanionContentReference, target: CompanionTarget, maximumBytes: Int?) async throws -> CompanionContent {
+    func htmlSiblingContent(_ reference: CompanionContentReference, target: CompanionTarget) async throws -> CompanionContent {
+        try await contentRead(reference, target: target, maximumBytes: nil, htmlSibling: true)
+    }
+    private func contentRead(_ reference: CompanionContentReference, target: CompanionTarget, maximumBytes: Int?, htmlSibling: Bool = false) async throws -> CompanionContent {
         return try await AnnexTelemetry.shared.measure(.media) {
             let hostName = hosts[target.hostID]?.name ?? "your computer"
             guard hosts[target.hostID]?.richContentAvailable == true else {
                 throw CompanionServiceError.unavailable(CompanionContentReference.richContentUnavailableMessage(
                     hostName: hostName, enabled: hosts[target.hostID]?.richContentAvailable))
             }
-            do { return try await fetchContent(reference, target: target, maximumBytes: maximumBytes) }
+            do { return try await fetchContent(reference, target: target, maximumBytes: maximumBytes, htmlSibling: htmlSibling) }
             catch let error as CompanionContentError { throw error }
             // A link's own answers (missing, not shared, or a route refusal) are already worded.
             catch let error as CompanionLinkError { throw error }
@@ -839,7 +842,7 @@ import ClubhouseTransport
         }
     }
 
-    private func fetchContent(_ reference: CompanionContentReference, target: CompanionTarget, maximumBytes: Int?) async throws -> CompanionContent {
+    private func fetchContent(_ reference: CompanionContentReference, target: CompanionTarget, maximumBytes: Int?, htmlSibling: Bool) async throws -> CompanionContent {
         let route: AnnexReadRoute
         switch reference {
         case .image(let ref):
@@ -860,7 +863,7 @@ import ClubhouseTransport
             guard let kind = value["kind"]?.string,
                   let name = value["name"]?.string else { throw AnnexTransportError.malformedResponse }
             let fileType = CompanionHTMLSiblingAsset.FileType(name)
-            let textLimit = fileType == .script && (kind == "text" || kind == "script")
+            let textLimit = htmlSibling && fileType == .script && (kind == "text" || kind == "script")
                 ? CompanionContent.maximumPreviewBytes : CompanionContent.maximumTextPreviewBytes
             guard (value["text"]?.string?.utf8.count ?? 0) <= textLimit else { throw AnnexTransportError.responseTooLarge }
             let encoded = value["base64"]?.string

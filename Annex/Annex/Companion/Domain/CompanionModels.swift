@@ -1366,6 +1366,7 @@ enum CompanionAttachmentError: Error, LocalizedError, Equatable, Sendable {
     func statFiles(_ paths: [String], target: CompanionTarget) async throws -> Set<String>
     func content(_ reference: CompanionContentReference, target: CompanionTarget) async throws -> CompanionContent
     func content(_ reference: CompanionContentReference, target: CompanionTarget, maximumBytes: Int) async throws -> CompanionContent
+    func htmlSiblingContent(_ reference: CompanionContentReference, target: CompanionTarget) async throws -> CompanionContent
     /// What a chat link names on the desktop (`chatLinks` v1). `href` is the link as the agent wrote it, or a listed folder entry's path.
     func resolveLink(_ href: String, target: CompanionTarget) async throws -> CompanionLinkTarget
     func cancel(_ target: CompanionTarget, clientCommandID: String) async throws
@@ -1522,6 +1523,9 @@ enum CompanionAttachmentError: Error, LocalizedError, Equatable, Sendable {
     }
     func content(_ reference: CompanionContentReference, target: CompanionTarget) async throws -> CompanionContent {
         throw CompanionServiceError.unavailable("Rich content is unavailable. Enable Rich chat content on your computer and use a compatible Annex version.")
+    }
+    func htmlSiblingContent(_ reference: CompanionContentReference, target: CompanionTarget) async throws -> CompanionContent {
+        try await content(reference, target: target)
     }
     func resolveLink(_ href: String, target: CompanionTarget) async throws -> CompanionLinkTarget {
         throw CompanionServiceError.noControl

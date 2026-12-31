@@ -237,9 +237,12 @@ import Testing
         }
 
         let fullSource = String(repeating: " ", count: CompanionContent.maximumTextPreviewBytes + 1) + source
-        await h.transport.setRead("chatContent", .object(["kind": .string("script"), "name": .string("module.mjs"), "text": .string(fullSource)]))
-        let fullScript = try await h.service.content(.file("module.mjs"), target: h.target)
-        #expect(fullScript.text == fullSource && !fullScript.truncated)
+        for kind in ["text", "script"] {
+            await h.transport.setRead("chatContent", .object(["kind": .string(kind), "name": .string("module.mjs"), "text": .string(fullSource)]))
+            await #expect(throws: CompanionServiceError.self) { try await h.service.content(.file("module.mjs"), target: h.target) }
+            let fullScript = try await h.service.htmlSiblingContent(.file("module.mjs"), target: h.target)
+            #expect(fullScript.text == fullSource && !fullScript.truncated)
+        }
 
         await h.transport.setRead("chatContent", .object(["kind": .string("font"), "name": .string("report.woff2"),
             "mimeType": .string("font/woff2"), "base64": .string(font.base64EncodedString()), "tooLarge": .bool(true)]))

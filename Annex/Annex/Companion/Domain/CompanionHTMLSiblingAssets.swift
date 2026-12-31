@@ -169,10 +169,13 @@ nonisolated struct CompanionHTMLSiblingAsset: Equatable, Sendable {
         case script, stylesheet, image, media, font
 
         init?(_ name: String) {
-            switch (name as NSString).pathExtension.lowercased() {
+            let filename = (name.replacingOccurrences(of: "\\", with: "/") as NSString).lastPathComponent
+            switch (filename as NSString).pathExtension.lowercased() {
             case "js", "mjs": self = .script
             case "css": self = .stylesheet
-            case "png", "jpg", "jpeg", "jpe", "jfif", "gif", "webp", "svg": self = .image
+            case "apng", "png", "jpg", "jpeg", "jpe", "jfif", "gif", "webp", "svg": self = .image
+            // Desktop detects images from their bytes. A suffix-free name can use that same check.
+            case "" where !filename.isEmpty && !filename.contains("."): self = .image
             case "mp4", "m4v", "webm", "mov", "ogv", "mp3", "m4a", "aac", "wav", "ogg", "oga", "flac", "opus": self = .media
             case "woff2", "woff", "ttf", "otf", "ttc", "otc": self = .font
             default: return nil
@@ -208,6 +211,7 @@ nonisolated struct CompanionHTMLSiblingAsset: Equatable, Sendable {
             } else if let text = content.text, text.utf8.count <= CompanionContent.maximumPreviewBytes {
                 source = Data(text.utf8)
             } else { throw CompanionHTMLSiblingError.refused }
+            guard (content.size ?? 0) <= source.count else { throw CompanionHTMLSiblingError.refused }
             mimeType = type == .script ? Self.scriptMIMEType : "text/css; charset=utf-8"
             bytes = source
         case .image, .media, .font:

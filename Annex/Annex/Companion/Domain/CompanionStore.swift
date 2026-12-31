@@ -875,7 +875,7 @@ import Observation
     /// A chat link, a code-span path, or an entry of a folder the desktop listed, resolved on the desktop first (`chatLinks` v1).
     /// Entries skip the conversation's path hints: the desktop listed them and still authorizes every read.
     /// `admit` may refuse the desktop's resolved target before anything is read; the read then uses exactly that target's path.
-    func linkContent(_ href: String, target: CompanionTarget, maximumFileBytes: Int? = nil,
+    func linkContent(_ href: String, target: CompanionTarget, maximumFileBytes: Int? = nil, htmlSibling: Bool = false,
                      admit: @MainActor (CompanionLinkTarget) throws -> Void = { _ in }) async throws -> CompanionContent {
         let host = try linkHost(for: target)
         return try await CompanionContentReference.open(link: href, hostName: host.name, maximumFileBytes: maximumFileBytes, resolve: {
@@ -883,6 +883,7 @@ import Observation
             try admit(resolved)
             return resolved
         }, load: { reference in
+            if htmlSibling { return try await service.htmlSiblingContent(reference, target: target) }
             if let maximumFileBytes { return try await service.content(reference, target: target, maximumBytes: maximumFileBytes) }
             return try await service.content(reference, target: target)
         })

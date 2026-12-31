@@ -119,7 +119,8 @@ struct CompanionHTMLSiblingPolicyTests {
     }
 
     @Test func testOnlyAllowedTypesBecomeAssets() throws {
-        for (kind, name, type) in [("image", "a.png", "image/png"), ("image", "a.svg", "image/svg+xml"), ("video", "a.webm", "video/webm"),
+        for (kind, name, type) in [("image", "a.png", "image/png"), ("image", "avatar", "image/png"), ("image", "animation.apng", "image/png"),
+                                   ("image", "a.svg", "image/svg+xml"), ("video", "a.webm", "video/webm"),
                                    ("audio", "a.mp3", "audio/mpeg"), ("font", "a.woff2", "font/woff2")] {
             #expect(try asset(kind, name, type).mimeType == type)
         }
@@ -127,12 +128,14 @@ struct CompanionHTMLSiblingPolicyTests {
         for (kind, name, type, text) in [("text", "a.html", "text/html", "<p>"), ("text", "a.txt", "text/css", "x"),
                                          ("text", "data.json", "text/javascript", "1"), ("text", ".env", nil, "x"), ("script", "a.txt", "text/javascript", "1"),
                                          ("image", "module.js", "image/png", nil), ("other", "a.mjs", "application/javascript", nil), ("image", "a.html", "image/png", nil),
+                                         ("image", ".env", "image/png", nil),
                                          ("text", "a.png", "image/png", "x"), ("image", "a.png", "text/html", nil), ("image", "a.png", nil, nil),
                                          ("video", "a.webm", "image/png\r\nX: y", nil), ("other", "a.png", "image/png", nil), ("pdf", "a.pdf", "application/pdf", nil)] as [(String, String, String?, String?)] {
             #expect(throws: CompanionHTMLSiblingError.refused) { try asset(kind, name, type, text: text) }
         }
         for content in [CompanionContent(kind: "image", name: "a.png", mimeType: "image/png", bytes: Data([1]), tooLarge: true),
                         CompanionContent(kind: "text", name: "a.css", text: "a{}", truncated: true),
+                        CompanionContent(kind: "text", name: "a.css", size: 6, text: "a{}"),
                         CompanionContent(kind: "image", name: "a.png", mimeType: "image/png", bytes: Data())] {
             #expect(throws: CompanionHTMLSiblingError.refused) { try CompanionHTMLSiblingAsset(content) }
         }
@@ -156,6 +159,8 @@ struct CompanionHTMLSiblingPolicyTests {
         let maximum = Data(repeating: 0x20, count: limit)
         #expect(try CompanionHTMLSiblingAsset(.init(kind: "script", name: "max.mjs", bytes: maximum)).bytes.count == limit)
         for content in [CompanionContent(kind: "text", name: "a.js", text: source, truncated: true),
+                        CompanionContent(kind: "text", name: "a.js", size: bytes.count + 1, text: source),
+                        CompanionContent(kind: "script", name: "a.mjs", size: bytes.count + 1, bytes: bytes),
                         CompanionContent(kind: "script", name: "a.mjs", bytes: bytes, tooLarge: true),
                         CompanionContent(kind: "script", name: "a.mjs", size: limit + 1, bytes: bytes),
                         CompanionContent(kind: "script", name: "a.mjs", bytes: maximum + Data([0x20])),
@@ -234,6 +239,8 @@ struct CompanionHTMLSiblingPolicyTests {
         let desktop = SiblingDesktop()
         desktop.add("ok.png")
         desktop.add("inner.png", real: "/site/deep/real.png")
+        desktop.add("cover.png", real: "/site/deep/cover")
+        desktop.add("animation.apng")
         desktop.add("escape.png", real: "/etc/secret.png")
         desktop.add("neighbour.png", real: "/site-private/x.png")
         desktop.add("self.png", real: "/site/index.html", kind: "text")
@@ -251,8 +258,8 @@ struct CompanionHTMLSiblingPolicyTests {
             #expect(error as? CompanionHTMLSiblingError == .refused, "\(name)")
         }
         #expect(desktop.read.isEmpty, "Nothing refused may be read")
-        for name in ["ok.png", "inner.png"] { #expect((try? await load(loader, name).get()) != nil, "\(name)") }
-        #expect(desktop.read == ["/site/ok.png", "/site/deep/real.png"], "Reads use the path that was checked")
+        for name in ["ok.png", "inner.png", "cover.png", "animation.apng"] { #expect((try? await load(loader, name).get()) != nil, "\(name)") }
+        #expect(desktop.read == ["/site/ok.png", "/site/deep/real.png", "/site/deep/cover", "/site/animation.apng"], "Reads use the path that was checked")
         #expect(desktop.resolved.filter { $0 == "index.html" }.count == 1)
     }
 

@@ -218,6 +218,8 @@ import WebKit
         XCTAssertFalse(view.configuration.websiteDataStore.isPersistent)
         let state = try await run(Self.storageProbe + """
         const text = id => document.getElementById(id).textContent;
+        // Navigation can finish before WebKit evaluates the imported module graph.
+        for (let i = 0; i < 100 && !text('module-output'); i++) await new Promise(r => setTimeout(r, 50));
         const initial = [text('classic'), text('module-output')];
         document.getElementById('bump').click();
         const clip = document.getElementById('clip'), cue = document.getElementById('cue');
@@ -297,11 +299,12 @@ import WebKit
         desktop.add("app.js", kind: "text", type: nil, text: "globalThis.appLoaded = true;")
         desktop.add("outside.js", kind: "text", type: nil, text: "globalThis.escaped = true;", real: "/site-private/outside.js")
         desktop.add("truncated.js", kind: "text", type: nil, text: "globalThis.escaped = true;", truncated: true)
+        desktop.add("report.css", kind: "text", type: nil, text: "globalThis.escaped = true;")
         desktop.add("module.js", kind: "image")
         desktop.add("changed.js", kind: "image"); desktop.resolvedKind["changed.js"] = "text"
         desktop.add("frame.html", kind: "text", type: "text/html", text: "<script>parent.escaped=1</script>")
         desktop.add("data.json", kind: "text", type: "application/json", text: "globalThis.escaped = true;"); desktop.add("x.png")
-        let refusedScripts = ["module.js", "changed.js", "truncated.js", "outside.js", "../escape.js", "data.json", "index.html",
+        let refusedScripts = ["module.js", "changed.js", "truncated.js", "outside.js", "../escape.js", "data.json", "index.html", "report.css",
                               "https://siblings.html-preview-test.invalid/evil.js", "\(trap.http)/evil.js"]
         let refusedTags = refusedScripts.enumerated().map { index, name in
             "<script \(index == 0 ? "type='module'" : "") src='\(name)' onerror='this.dataset.blocked=1'></script>"
@@ -333,10 +336,13 @@ import WebKit
           [...document.images].map(i => i.naturalWidth).join(''), document.querySelectorAll('script[data-blocked]').length].join('|');
         """, in: view)
         XCTAssertEqual(state, "denied,denied,denied,denied,denied,denied,denied|denied|undefined|true|undefined|" + String(repeating: "0", count: 15) + "|\(refusedScripts.count)")
-        XCTAssertEqual(Set(desktop.read), ["/site/app.js", "/site/changed.js", "/site/truncated.js"])
-        XCTAssertEqual(schemeProbe?.responses.compactMap { $0.0.url?.lastPathComponent }, ["document", "app.js"])
+        XCTAssertEqual(Set(desktop.read), ["/site/app.js", "/site/changed.js", "/site/truncated.js", "/site/report.css"])
+        XCTAssertEqual(schemeProbe?.responses.compactMap { $0.0.url?.lastPathComponent }.sorted(), ["app.js", "document", "report.css"])
+        let stylesheet = try XCTUnwrap(schemeProbe?.responses.first { $0.0.url?.lastPathComponent == "report.css" }?.1)
+        XCTAssertEqual(stylesheet.value(forHTTPHeaderField: "Content-Type"), "text/css; charset=utf-8")
+        XCTAssertEqual(stylesheet.value(forHTTPHeaderField: "X-Content-Type-Options"), "nosniff")
         let asked = Set(desktop.resolved)
-        XCTAssertEqual(asked, ["index.html", "/site/app.js", "/site/escape.png", "/site/neighbour.png", "/site/module.js", "/site/changed.js", "/site/truncated.js", "/site/outside.js"])
+        XCTAssertEqual(asked, ["index.html", "/site/app.js", "/site/escape.png", "/site/neighbour.png", "/site/module.js", "/site/changed.js", "/site/truncated.js", "/site/outside.js", "/site/report.css"])
         XCTAssertEqual(trap.snapshot.tcpConnections, 0)
         XCTAssertEqual(trap.snapshot.datagrams, 0)
     }

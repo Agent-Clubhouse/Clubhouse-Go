@@ -42,8 +42,9 @@ enforces folder containment when it opens the file.
 Current Desktop `/content` responses send JavaScript and CSS as `{ kind: "text", name, size, text, truncated }`, with a
 512 KiB text prefix. Go refuses any truncated or oversized script or stylesheet. An image or other kind reported for a
 `.js` or `.mjs` name is refused. Go also accepts a future `kind: "script"` response with UTF-8 `base64` bytes or `text`,
-up to the 8 MiB decoded asset limit. Other text previews keep the 512 KiB wire limit plus two bytes for a UTF-8
-replacement character at the truncation boundary. Desktop already supplies images and media as typed `base64` bytes.
+up to the 8 MiB decoded asset limit for sibling scripts. Ordinary text previews, including scripts opened directly,
+keep the 512 KiB wire limit plus two bytes for a UTF-8 replacement character at the truncation boundary.
+Desktop already supplies images and media as typed `base64` bytes.
 Older Desktops report fonts as `kind: "other"` without bytes. Font previews require Desktop to report `font`
 and supply bytes with an allowed font MIME type.
 
