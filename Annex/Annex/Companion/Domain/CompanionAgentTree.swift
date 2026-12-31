@@ -34,10 +34,11 @@ struct CompanionAgentTree: Sendable, Equatable {
     var all: [CompanionAgentTreeRow] { active + sleeping + finishedQuick }
 
     func visible(_ rows: [CompanionAgentTreeRow], collapsed: Set<CompanionTarget>) -> [CompanionAgentTreeRow] {
+        guard !collapsed.isEmpty else { return rows }
         var hiddenBelow: Int?
         return rows.filter { row in
             if let depth = hiddenBelow, row.depth > depth { return false }
-            hiddenBelow = collapsed.contains(row.id) && row.rollup.count > 0 ? row.depth : nil
+            hiddenBelow = row.rollup.count > 0 && collapsed.contains(row.id) ? row.depth : nil
             return true
         }
     }

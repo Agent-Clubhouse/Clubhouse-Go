@@ -1,4 +1,5 @@
 import Foundation
+import Observation
 import Testing
 @testable import CompanionDomain
 
@@ -132,6 +133,62 @@ struct CompanionAgentTreeTests {
         #expect(layout.hold.agents[clubhouse.id]?.contains(CompanionPreviewService.target) == true)
         #expect(CompanionAgentTree.parentLines(hosts: hosts).values.contains("Helper of Cedar in Clubhouse"))
     }
+    @MainActor @Test func collapseTracksTheFirstToggleAndFollowsAnAgentAcrossProjects() async throws {
+        let suite = "agent-collapse-\(UUID().uuidString)"
+        let defaults = try #require(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let prefs = CompanionPreferences(defaults: defaults)
+        let a = treeAgent("a"), moved = treeAgent("a", project: "moved")
+        let result = tree([a, treeAgent("child", parent: "a"), moved])
+        await confirmation("The first collapse invalidates expanded rows") { changed in
+            withObservationTracking {
+                let collapsed = prefs.collapsedAgents(in: result.active)
+                #expect(result.visible(result.active, collapsed: collapsed) == result.active)
+            } onChange: { changed() }
+            prefs.toggleAgentCollapsed(a.id)
+        }
+        let collapsed = prefs.collapsedAgents(in: result.active)
+        #expect(collapsed == [a.id, moved.id])
+        #expect(result.visible(result.active, collapsed: collapsed).map(\.id) == [a.id, moved.id])
+        prefs.recordOpenedAgent(a.id)
+        var host = CompanionHost(id: "host", name: "Mac", endpoint: "", connection: .connected,
+                                 projects: [.init(id: "moved", name: "Moved", agents: [moved])])
+        host.hasLoadedCatalog = true
+        prefs.pruneAgentCollapse(hosts: [host])
+        prefs.pruneRecentAgents(hosts: [host])
+        #expect(prefs.isAgentCollapsed(moved.id))
+        #expect(prefs.recentAgents.isEmpty)
+    }
+
+    @MainActor @Test func recentUsesFirstLoadedCatalogAndLiveDispatcherButCollapseChecksEachProjectCatalog() throws {
+        let suite = "agent-catalog-\(UUID().uuidString)"
+        let defaults = try #require(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let prefs = CompanionPreferences(defaults: defaults)
+        let first = treeAgent("a"), second = treeAgent("b"), dispatcher = treeAgent("d", project: "__dispatcher__")
+        var host = CompanionHost(id: "host", name: "Mac", endpoint: "", connection: .connected,
+                                 projects: [.init(id: "p", name: "App", agents: [first])])
+        var loading = host
+        loading.projects = []
+        host.hasLoadedCatalog = true
+        host.dispatcher = .init(enabled: true, agent: dispatcher)
+        var duplicate = host
+        duplicate.projects[0].agents = [second]
+        for agent in [first, second, dispatcher] {
+            prefs.recordOpenedAgent(agent.id)
+            prefs.toggleAgentCollapsed(agent.id)
+        }
+        prefs.pruneRecentAgents(hosts: [loading, host, duplicate])
+        #expect(prefs.recentAgents == [dispatcher.id, first.id])
+        prefs.pruneAgentCollapse(hosts: [host])
+        #expect(prefs.collapsedAgents(in: tree([first, second, dispatcher]).active) == [first.id])
+        prefs.pruneAgentCollapse(hosts: [host, duplicate])
+        #expect(prefs.collapsedAgentKeys.isEmpty)
+        host.dispatcher?.enabled = false
+        prefs.pruneRecentAgents(hosts: [host])
+        #expect(prefs.recentAgents == [first.id])
+    }
+
     @MainActor @Test func collapseAndFoldsPersistPerHostAndPruneOnlyKnownConnectedCatalogs() throws {
         let suite = "agent-tree-\(UUID().uuidString)"
         let defaults = try #require(UserDefaults(suiteName: suite))

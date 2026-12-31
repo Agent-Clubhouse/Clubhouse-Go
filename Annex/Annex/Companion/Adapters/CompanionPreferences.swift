@@ -52,9 +52,13 @@ import UIKit
     }
     /// Only a connected catalog confirms disposal. A reconnect's missing rows do not.
     func pruneRecentAgents(hosts: [CompanionHost]) {
-        let catalogs = Dictionary(hosts.filter { $0.connection == .connected && $0.hasLoadedCatalog }.map { ($0.id, Set($0.allAgents.map(\.id))) },
-                                  uniquingKeysWith: { first, _ in first })
-        let retained = recentAgents.filter { target in catalogs[target.hostID].map { $0.contains(target) } ?? true }
+        // At most three targets. Check each against its first authoritative desktop.
+        let retained = recentAgents.filter { target in
+            guard let host = hosts.first(where: { $0.id == target.hostID && $0.connection == .connected && $0.hasLoadedCatalog }) else { return true }
+            return host.dispatcher?.liveAgent?.id == target || host.projects.contains { project in
+                project.agents.contains { $0.id == target }
+            }
+        }
         if retained != recentAgents { recentAgents = retained }
     }
     private var savedDispatcherDesktops: [CompanionDispatcherDesktop]?
@@ -90,7 +94,10 @@ import UIKit
         if !collapsedAgentKeys.insert(key).inserted { collapsedAgentKeys.remove(key) }
     }
     func collapsedAgents(in rows: [CompanionAgentTreeRow]) -> Set<CompanionTarget> {
-        Set(rows.lazy.filter { self.isAgentCollapsed($0.id) }.map(\.id))
+        guard !rows.isEmpty else { return [] }
+        let keys = collapsedAgentKeys
+        guard !keys.isEmpty else { return [] }
+        return Set(rows.lazy.map(\.id).filter { keys.contains(Self.agentKey($0)) })
     }
     func toggleFold(_ key: String) {
         if !expandedFolds.insert(key).inserted { expandedFolds.remove(key) }
@@ -98,10 +105,17 @@ import UIKit
     /// Offline/reconnecting catalogs are not evidence of disposal. Other hosts' preferences survive.
     func pruneAgentCollapse(hosts: [CompanionHost]) {
         var next = collapsedAgentKeys
+        guard !next.isEmpty else { return }
         for host in hosts where host.connection == .connected && host.hasLoadedCatalog {
             let prefix = "\(host.id)\u{1F}"
-            let live = Set(host.projects.flatMap(\.agents).map { Self.agentKey($0.id) })
-            next = next.filter { !$0.hasPrefix(prefix) || live.contains($0) }
+            // Only saved keys can go stale. Stop once all of this desktop's keys are accounted for.
+            var missing = next.filter { $0.hasPrefix(prefix) }
+            guard !missing.isEmpty else { continue }
+            for agent in host.projects.lazy.flatMap(\.agents) {
+                missing.remove(Self.agentKey(agent.id))
+                if missing.isEmpty { break }
+            }
+            next.subtract(missing)
         }
         if next != collapsedAgentKeys { collapsedAgentKeys = next }
     }
