@@ -26,7 +26,12 @@ struct CompanionProjectEntry: Identifiable, Sendable, Equatable {
     var machineNames: String { members.map(\.host.name).joined(separator: " · ") }
     var canSpawn: Bool { members.contains { $0.host.connection.canOperate && $0.host.canControl } }
     func label(for member: CompanionProjectMember) -> String {
-        members.filter { $0.host.id == member.host.id }.count > 1 ? "\(member.host.name) · \(member.project.name)" : member.host.name
+        var found = false
+        for copy in linkedMembers where copy.host.id == member.host.id {
+            if found { return member.projectLabel }
+            found = true
+        }
+        return member.host.name
     }
     /// Stable key for persisting the phone's own order.
     var orderKey: String { linkID.map { "link:\($0)" } ?? CompanionProjectOrdering.key(id) }
@@ -36,6 +41,7 @@ struct CompanionProjectMember: Identifiable, Sendable, Equatable {
     var host: CompanionHost
     var project: CompanionProject
     var id: CompanionProjectTarget { .init(hostID: host.id, projectID: project.id) }
+    var projectLabel: String { "\(host.name) · \(project.name)" }
 }
 
 enum CompanionProjectOrdering {

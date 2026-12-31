@@ -50,6 +50,26 @@ struct CompanionHomeLinkedRowsTests {
         #expect(scoped.orderKey == entry.orderKey)
     }
 
+    @Test func offlineCopiesKeepLabelsAndOnlyNewRunsContributeAProject() {
+        let host = CompanionHost(id: "studio", name: "Studio", endpoint: "", connection: .connected)
+        var offline = host
+        offline.connection = .offline
+        let members: [CompanionProjectMember] = [
+            .init(host: host, project: .init(id: "app", name: "App", agents: [])),
+            .init(host: offline, project: .init(id: "old", name: "Archive", agents: [])),
+            .init(host: host, project: .init(id: "docs", name: "Docs", agents: []))
+        ]
+        let entry = CompanionProjectEntry(host: host, project: members[0].project, linkedMembers: members)
+        let run = CompanionFinishedRun(target: .init(hostID: "studio", projectID: "app", agentID: "done"),
+                                       name: "Run", mission: "", status: .completed, completedAt: now)
+        var calls: [String] = []
+        let quiet = CompanionHomeLinkedRows(entry: entry) { calls.append($0.projectID); return [run] }
+        #expect(calls == ["app", "docs"])
+        #expect(quiet.finishedProjects == [members[0].id])
+        #expect(quiet.finishedRuns == [run])
+        #expect(quiet.projectOriginLabels[members[1].id] == "Studio · Archive")
+    }
+
     @Test func combinedTreeUsesSelectedSortAndHeldOrderWithoutMovingHelpers() throws {
         var hosts = CompanionHomeLinkedFixture.hosts(now: now)
         let original = layout(entries(hosts))
