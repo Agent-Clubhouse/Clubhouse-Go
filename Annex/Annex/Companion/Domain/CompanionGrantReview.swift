@@ -495,10 +495,10 @@ struct CompanionGrantReviewSection: Identifiable, Equatable {
     private static func group(_ review: AnnexJSON) -> Self {
         let excluded = strings(review["excluded"])
         return .init(id: "group", title: "New group project", rows: [
-            row("Asked by", review["machineName"]), row("Machine ID", review["machine"]), row("Name", review["name"]),
+            row("Asked by", review["machineName"]), row("Computer ID", review["machine"]), row("Name", review["name"]),
             row("Covers", review["scopeLabel"]), row("Members", review["membershipLabel"]),
             .init(label: "Left out", value: excluded.isEmpty ? "None" : excluded.joined(separator: ", "))
-        ].compactMap { $0 } + others(review, ["machine", "machineName", "name", "scopeLabel", "membershipLabel", "excluded"]))
+        ].compactMap { $0 } + others(review, Set(["machineName", "name", "scopeLabel", "membershipLabel", "excluded"]).union(["machine"])))
     }
 
     private static func browser(_ review: AnnexJSON) -> Self {
@@ -528,11 +528,11 @@ struct CompanionGrantReviewSection: Identifiable, Equatable {
                 ?? row("Size", file?["size"]),
             row("Type", file?["reportedType"]), row("Sent by", sender?["name"]),
             named("Sender is", sender?["actor"], ["human": "A person", "agent": "An agent", "dispatcher": "The Dispatcher"]),
-            row("From", review["machineName"]), row("Machine ID", review["machine"]), expiry(review["offerExpiresAt"])
+            row("From", review["machineName"]), row("Computer ID", review["machine"]), expiry(review["offerExpiresAt"])
         ].compactMap { $0 }
         if let file { rows += others(file, ["name", "size", "reportedType"], under: "File") }
         if let sender { rows += others(sender, ["name", "actor"], under: "Sender") }
-        rows += others(review, ["offerId", "machine", "machineName", "sender", "file", "offerExpiresAt"])
+        rows += others(review, Set(["offerId", "machineName", "sender", "file", "offerExpiresAt"]).union(["machine"]))
         return .init(id: "file", title: "File offer", rows: rows)
     }
 

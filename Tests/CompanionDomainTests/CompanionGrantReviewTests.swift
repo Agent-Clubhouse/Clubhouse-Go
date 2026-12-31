@@ -326,7 +326,7 @@ private func body(_ request: CompanionGrantRequest, _ answer: AnnexCommand.Grant
          "file":{"name":"a.zip","size":2048,"reportedType":"application/zip"},"offerExpiresAt":"2026-12-31T10:00:00Z"}
         """#)
         for (label, value) in [("File", "a.zip"), ("Type", "application/zip"), ("Sent by", "Sam"), ("Sender is", "A person"),
-                               ("From", "Desk"), ("Machine ID", "CC:DD")] {
+                               ("From", "Desk"), ("Computer ID", "CC:DD")] {
             #expect(values(label, file) == [value], "\(label)")
         }
         #expect(values("Size", file).count == 1 && values("Expires", file).first?.contains("2026") == true)
