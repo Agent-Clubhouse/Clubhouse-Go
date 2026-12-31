@@ -91,6 +91,23 @@ struct CompanionAgentTreeTests {
         #expect(CompanionAgentTree.parentLines(hosts: [.init(id: "host", name: "Mac", endpoint: "", connection: .connected,
                       projects: [.init(id: "p", name: "App", agents: [treeAgent("Ada"), helper])])]).isEmpty)
     }
+    @Test func helperLabelsUseTheFirstMatchingAgentEvenWhenQuickOrListedLater() {
+        let child = treeAgent("child", parent: "Café")
+        let quick = treeAgent("quick", parent: "Café", quick: true)
+        var first = treeAgent("Cafe\u{301}", quick: true, project: "first")
+        first.name = "First parent"
+        var duplicate = treeAgent("Café", project: "second")
+        duplicate.name = "Other parent"
+        let host = CompanionHost(id: "host", name: "Mac", endpoint: "", connection: .connected, projects: [
+            .init(id: "p", name: "App", agents: [child, quick]),
+            .init(id: "first", name: "Tools", agents: [first]),
+            .init(id: "second", name: "Docs", agents: [duplicate])
+        ])
+        let expected = [child.id: "Helper of First parent in Tools"]
+        #expect(CompanionAgentTree.parentLines(hosts: [host]) == expected)
+        #expect(CompanionAgentTree.parentLines(hosts: [host], includingLocal: true) == expected)
+    }
+
     @MainActor @Test func homeHoldAndIdleConsiderHiddenHelpersAndPreviewFixture() throws {
         let hosts = CompanionPreviewService.hosts(now: Date(), helperTree: true)
         let entries = hosts[0].projects.map { CompanionProjectEntry(host: hosts[0], project: $0) }
