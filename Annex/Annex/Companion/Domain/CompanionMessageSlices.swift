@@ -329,10 +329,21 @@ enum CompanionTimelineEntry: Identifiable, Equatable, Sendable {
         return result
     }
 
-    private static func appendEntries(for row: CompanionTimelineRow, into result: inout [CompanionTimelineEntry], budget: Int, deferred: CompanionDeferredMarkdown.Presentation?, intent: CompanionStreamRenderIntent?) {
+    fileprivate static func appendEntries(
+        for row: CompanionTimelineRow, into result: inout [CompanionTimelineEntry],
+        budget: Int = CompanionMessageSlices.defaultBudget, newestFirst: Bool = false,
+        deferred: CompanionDeferredMarkdown.Presentation?, intent: CompanionStreamRenderIntent?
+    ) {
         guard case .item(.message(let message)) = row, message.role != .user else {
             result.append(.row(row))
             return
+        }
+        func append(_ slices: [CompanionMessageSlice]) {
+            if newestFirst {
+                for slice in slices.reversed() { result.append(.slice(message, slice)) }
+            } else {
+                for slice in slices { result.append(.slice(message, slice)) }
+            }
         }
         if let deferred {
             let reserved = intent?.reserve(id: row.id, message: message) == true
@@ -341,7 +352,7 @@ enum CompanionTimelineEntry: Identifiable, Equatable, Sendable {
                 if snapshot.key.source != message.streamRevision || snapshot.key.streaming != message.isStreaming {
                     slices[slices.count - 1].awaitingUpdate = true
                 }
-                for slice in slices { result.append(.slice(message, slice)) }
+                append(slices)
                 return
             }
             if message.isStreaming || reserved || deferred.requestedIDs.contains(row.id) {
@@ -351,9 +362,8 @@ enum CompanionTimelineEntry: Identifiable, Equatable, Sendable {
                 return
             }
         }
-        for slice in CompanionMessageSlices.slices(messageID: row.id, text: message.text, streaming: message.isStreaming, budget: budget, revision: message.streamRevision) {
-            result.append(.slice(message, slice))
-        }
+        append(CompanionMessageSlices.slices(messageID: row.id, text: message.text, streaming: message.isStreaming,
+                                             budget: budget, revision: message.streamRevision))
     }
 }
 
@@ -376,7 +386,7 @@ struct CompanionTimelineWindow: Equatable, Sendable {
     /// The entry "Show in chat" goes to. Rows are matched by identity, so only the target row is parsed (#831).
     static func jumpEntryID(for itemID: String, in rows: [CompanionTimelineRow]) -> String? {
         guard let row = rows.last(where: { $0.contains(entryID: itemID) }) else { return nil }
-        return CompanionTimelineEntry.jumpTarget(for: itemID, in: CompanionTimelineEntry.entries(for: [row]))?.id
+        return CompanionTimelineEntry.jumpTarget(for: itemID, in: CompanionTimelineEntry.entries(for: row))?.id
     }
 
     /// A paused opening starts at its canonical saved entry. Older rows are not prepared until requested.
@@ -385,14 +395,15 @@ struct CompanionTimelineWindow: Equatable, Sendable {
     init?(rows: [CompanionTimelineRow], startingAt entryID: String, limit: Int = .max, deferred: CompanionDeferredMarkdown.Presentation? = nil, intent: CompanionStreamRenderIntent? = nil) {
         let result: Self? = AnnexTelemetry.shared.measurePerformance(.timelineBuild, messageCount: rows.count) {
             guard let rowIndex = rows.lastIndex(where: { $0.contains(entryID: entryID) }) else { return nil }
-            let firstGroup = CompanionTimelineEntry.entries(for: [rows[rowIndex]], deferred: deferred, intent: intent)
+            let firstGroup = CompanionTimelineEntry.entries(for: rows[rowIndex], deferred: deferred, intent: intent)
             guard let canonical = CompanionTimelineEntry.jumpTarget(for: entryID, in: firstGroup),
                   let entryIndex = firstGroup.firstIndex(where: { $0.id == canonical.id }) else { return nil }
             var window = Self([], limit: 0)
             window.entries = Array(firstGroup[entryIndex...])
+            window.entries.reserveCapacity(min(rows.count - rowIndex, max(0, limit)))
             var end = rowIndex + 1
             while end < rows.count && window.entries.count < limit {
-                window.entries += CompanionTimelineEntry.entries(for: [rows[end]], deferred: deferred, intent: intent)
+                CompanionTimelineEntry.appendEntries(for: rows[end], into: &window.entries, deferred: deferred, intent: intent)
                 end += 1
             }
             window.hiddenCount = rowIndex + entryIndex
@@ -407,14 +418,14 @@ struct CompanionTimelineWindow: Equatable, Sendable {
     /// Explicit user expansion only. Include the first reply's earlier slices and at least one page of entries.
     static func precedingStart(in rows: [CompanionTimelineRow], before entryID: String, count: Int = pageSize) -> String? {
         guard var rowIndex = rows.lastIndex(where: { $0.contains(entryID: entryID) }) else { return nil }
-        let group = CompanionTimelineEntry.entries(for: [rows[rowIndex]])
+        let group = CompanionTimelineEntry.entries(for: rows[rowIndex])
         guard let canonical = CompanionTimelineEntry.jumpTarget(for: entryID, in: group),
               let entryIndex = group.firstIndex(where: { $0.id == canonical.id }) else { return nil }
         var first = entryIndex > 0 ? group.first?.id : nil
         var added = entryIndex
         while rowIndex > 0 && added < max(1, count) {
             rowIndex -= 1
-            let earlier = CompanionTimelineEntry.entries(for: [rows[rowIndex]])
+            let earlier = CompanionTimelineEntry.entries(for: rows[rowIndex])
             if let id = earlier.first?.id { first = id }
             added += earlier.count
         }
@@ -438,9 +449,10 @@ struct CompanionTimelineWindow: Equatable, Sendable {
     ) {
         self = AnnexTelemetry.shared.measurePerformance(.timelineBuild, messageCount: rows.count) {
             var remaining = rows.count
-            var groups: [[CompanionTimelineEntry]] = []
-            var count = 0
             let targetLimit = max(0, limit)
+            var entries: [CompanionTimelineEntry] = []
+            entries.reserveCapacity(min(rows.count, targetLimit))
+            var fallback = (remaining: remaining, count: 0)
             // Locate identity without preparing Markdown for history that cannot contain the bookmark.
             let retainedRow = entryID.flatMap { entryID in
                 rows.lastIndex { $0.contains(entryID: entryID) }
@@ -450,35 +462,37 @@ struct CompanionTimelineWindow: Equatable, Sendable {
             }
             var exceededCap = false
             while remaining > 0 {
-                let needsLimit = count < targetLimit
+                let needsLimit = entries.count < targetLimit
                 let needsFallback = fallbackRow.map { remaining > $0 } == true
                 let needsRetained = retainedRow.map { remaining > $0 } == true
                 guard needsLimit || needsFallback || needsRetained else { break }
-                if !needsLimit && !needsFallback, let cap = maxRetainedEntries, count >= cap {
+                if !needsLimit && !needsFallback, let cap = maxRetainedEntries, entries.count >= cap {
                     exceededCap = true
                     break
                 }
                 remaining -= 1
-                let group = CompanionTimelineEntry.entries(for: rows[remaining], deferred: deferred, intent: intent)
-                groups.append(group); count += group.count
-                if !needsLimit && !needsFallback, let cap = maxRetainedEntries, count > cap {
+                CompanionTimelineEntry.appendEntries(for: rows[remaining], into: &entries, newestFirst: true,
+                                                     deferred: deferred, intent: intent)
+                // A capped hold can roll back to this whole-row boundary without preparing any row twice.
+                // Even a zero-limit hold keeps its newest row if it prepared one.
+                if needsLimit || needsFallback || remaining == rows.count - 1 {
+                    fallback = (remaining, entries.count)
+                }
+                if !needsLimit && !needsFallback, let cap = maxRetainedEntries, entries.count > cap {
                     exceededCap = true
                     break
                 }
             }
-            if exceededCap {
-                while groups.count > 1, let oldest = groups.last,
-                      count - oldest.count >= targetLimit,
-                      fallbackRow.map({ remaining < $0 }) ?? true {
-                    groups.removeLast()
-                    count -= oldest.count
-                    remaining += 1
-                }
-            }
             var window = CompanionTimelineWindow([], limit: 0)
-            window.entries = groups.reversed().flatMap { $0 }
+            if exceededCap {
+                remaining = fallback.remaining
+                window.entries = Array(entries.prefix(fallback.count).reversed())
+            } else {
+                entries.reverse()
+                window.entries = entries
+            }
             window.hiddenCount = remaining
-            window.preparedRowCount = groups.count
+            window.preparedRowCount = rows.count - remaining
             window.didExceedRetainedEntryCap = exceededCap
             return window
         }

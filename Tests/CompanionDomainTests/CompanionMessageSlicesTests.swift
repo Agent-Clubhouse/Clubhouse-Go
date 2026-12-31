@@ -297,6 +297,28 @@ import Testing
 }
 
 @Suite struct CompanionTimelinePreparationTests {
+    @Test func cappedHoldRollsBackToTheWholeFallbackReplyInReadingOrder() {
+        let reply = String(repeating: "Paragraph with **formatting**.\n\n", count: 300)
+        let rows: [CompanionTimelineRow] = [
+            .item(.notice(id: "held", text: "Earlier")),
+            .item(.message(.init(id: "extra", role: .assistant, text: reply))),
+            .item(.message(.init(id: "bookmark", role: .assistant, text: reply))),
+            .item(.notice(id: "latest", text: "Newest"))
+        ]
+        let expected = CompanionTimelineEntry.entries(for: Array(rows.suffix(2)))
+        #expect(expected.count > 2)
+        let window = CompanionTimelineWindow(rows: rows, limit: 1, retaining: rows[0].id,
+                                             maxRetainedEntries: expected.count + 1, fallbackRetaining: rows[2].id)
+        #expect(window.didExceedRetainedEntryCap)
+        #expect(window.entries == expected)
+        #expect(window.hiddenCount == 2 && window.preparedRowCount == 2)
+
+        let zero = CompanionTimelineWindow(rows: rows, limit: 0, retaining: rows[0].id, maxRetainedEntries: 1)
+        #expect(zero.didExceedRetainedEntryCap)
+        #expect(zero.entries == [.row(rows[3])])
+        #expect(zero.hiddenCount == 3 && zero.preparedRowCount == 1)
+    }
+
     @Test func hiddenHistoryIsNotExpandedIntoEntries() {
         let rows = (1...5_000).map { CompanionTimelineRow.item(.message(.init(id: "m\($0)", role: .assistant, text: "Reply \($0)"))) }
         let window = CompanionTimelineWindow(rows: rows, limit: 150)
