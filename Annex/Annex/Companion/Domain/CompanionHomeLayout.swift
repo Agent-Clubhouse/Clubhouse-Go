@@ -240,12 +240,11 @@ struct CompanionHomeLayout: Sendable, Equatable {
         for entry in ordered {
             let live = liveAgents(entry)
             let tree = CompanionAgentTree.build(live, sort: sort, held: hold?.agents[entry.id], lastActivity: agentActivity)
-            let states = entry.members.map { shared($0.id) }
-            let isPinned = states.contains { $0?.pinned == true }
-            let isIdle = isIdle(states, running: live.contains(where: isAwake))
-            let group = CompanionProjectGroup(entry: entry, isPinned: isPinned, isIdle: isIdle,
+            let flags = projectFlags(entry, shared: shared)
+            let idleNow = flags.idle && !live.contains(where: isAwake)
+            let group = CompanionProjectGroup(entry: entry, isPinned: flags.pinned, isIdle: idleNow,
                                               tree: tree, liveStatus: liveStatus(live))
-            if isPinned { pinned.append(group) } else if isIdle { idle.append(group) } else { active.append(group) }
+            if flags.pinned { pinned.append(group) } else if idleNow { idle.append(group) } else { active.append(group) }
         }
         return .init(projects: pinned + active, idle: idle)
     }
@@ -266,22 +265,39 @@ struct CompanionHomeLayout: Sendable, Equatable {
         return status
     }
 
-    static func liveAgents(_ entry: CompanionProjectEntry) -> [CompanionAgent] {
-        // The usual single live member can share its catalog array unchanged.
-        var live: [CompanionAgent] = []
-        for member in entry.members where member.host.showsCurrentWork {
+    private static func liveAgents(_ entry: CompanionProjectEntry) -> [CompanionAgent] {
+        // Share the usual single project's array until an exited agent needs removing.
+        var live = entry.linkedMembers.isEmpty && entry.host.showsCurrentWork ? entry.project.agents : []
+        for member in entry.linkedMembers where member.host.showsCurrentWork {
             if live.isEmpty { live = member.project.agents }
             else { live += member.project.agents }
         }
         live.removeAll(where: CompanionFinishedRuns.hasFinished)
         return live
     }
-    /// Whether a project folds as idle: its desktop says so for every copy, none is pinned, and nothing in it is awake.
-    static func isIdle(_ entry: CompanionProjectEntry, shared: (CompanionProjectTarget) -> CompanionProjectState?) -> Bool {
-        isIdle(entry.members.map { shared($0.id) }, running: liveAgents(entry).contains(where: isAwake))
+
+    /// Read every member once, including offline copies, to keep all shared state observed.
+    private static func projectFlags(_ entry: CompanionProjectEntry, shared: (CompanionProjectTarget) -> CompanionProjectState?)
+        -> (pinned: Bool, idle: Bool) {
+        var pinned = false, idle = true
+        func include(_ id: CompanionProjectTarget) {
+            let state = shared(id)
+            if state?.pinned == true { pinned = true }
+            if state?.idle != true { idle = false }
+        }
+        if entry.linkedMembers.isEmpty { include(entry.id) }
+        else { for member in entry.linkedMembers { include(member.id) } }
+        return (pinned, idle && !pinned)
     }
-    private static func isIdle(_ states: [CompanionProjectState?], running: Bool) -> Bool {
-        !running && states.allSatisfy { $0.map { $0.idle && !$0.pinned } ?? false }
+
+    /// Menus need only the first awake agent, without building the list for a tree.
+    static func isIdle(_ entry: CompanionProjectEntry, shared: (CompanionProjectTarget) -> CompanionProjectState?) -> Bool {
+        guard projectFlags(entry, shared: shared).idle else { return false }
+        func running(_ agents: [CompanionAgent]) -> Bool {
+            agents.contains { !CompanionFinishedRuns.hasFinished($0) && isAwake($0) }
+        }
+        if entry.linkedMembers.isEmpty { return !entry.host.showsCurrentWork || !running(entry.project.agents) }
+        return !entry.linkedMembers.contains { $0.host.showsCurrentWork && running($0.project.agents) }
     }
 
     /// Running in any way, idle between turns included: the desktop's `running`.

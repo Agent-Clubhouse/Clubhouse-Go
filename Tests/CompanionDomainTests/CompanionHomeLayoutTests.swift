@@ -194,6 +194,37 @@ struct CompanionIdleFoldingTests {
         #expect(list.filter { entry in CompanionHomeLayout.isIdle(entry) { shared[$0.projectID] } }.map(\.project.id) == ["stale", "staler"])
     }
 
+    @Test func menusAndHomeReadEveryLinkedStateEvenWhenAFoldIsAlreadyRuledOut() {
+        var finished = agent("quick", .failed, project: "first", quick: true)
+        finished.hasExited = true
+        let list = entries([("first", [finished]), ("offline", [agent("busy", project: "offline")]),
+                            ("last", [agent("sleep", .sleeping, project: "last")])])
+        var entry = list[0]
+        entry.linkedMembers = list.map { .init(host: $0.host, project: $0.project) }
+        entry.linkedMembers[1].host.connection = .offline
+        for pinned in [true, false] {
+            var calls: [String] = []
+            func state(_ target: CompanionProjectTarget) -> CompanionProjectState {
+                calls.append(target.projectID)
+                return .init(pinned: pinned && target.projectID == "first", idle: true)
+            }
+            #expect(CompanionHomeLayout.isIdle(entry, shared: state) == !pinned)
+            #expect(calls == ["first", "offline", "last"])
+            calls.removeAll()
+            let home = CompanionHomeLayout.build([entry], sort: .custom, customOrder: [], shared: state,
+                                                  projectActivity: { _ in nil }, agentActivity: { _ in nil })
+            #expect(calls == ["first", "offline", "last"])
+            #expect(home.idle.count == (pinned ? 0 : 1))
+            #expect(home.projects.first?.isPinned == (pinned ? true : nil))
+            #expect((home.projects + home.idle).first?.sleeping.map(\.name) == ["sleep"])
+        }
+        entry.linkedMembers[1].host.connection = .connected
+        #expect(!CompanionHomeLayout.isIdle(entry) { _ in .init(idle: true) })
+        entry.linkedMembers = [entry.linkedMembers[2]]
+        #expect(!CompanionHomeLayout.isIdle(entry) { _ in nil })
+        #expect(CompanionHomeLayout.isIdle(entry) { $0.projectID == "last" ? .init(idle: true) : nil })
+    }
+
     @Test func aFinishedQuickAgentDoesNotKeepAProjectAwake() {
         var failed = agent("q", .failed, project: "p", quick: true)
         #expect(layout(entries([("p", [failed])]), shared: ["p": .init(idle: true)]).idle.isEmpty)
