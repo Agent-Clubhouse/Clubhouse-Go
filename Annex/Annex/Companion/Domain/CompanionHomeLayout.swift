@@ -241,7 +241,7 @@ struct CompanionHomeLayout: Sendable, Equatable {
             let live = liveAgents(entry)
             let tree = CompanionAgentTree.build(live, sort: sort, held: hold?.agents[entry.id], lastActivity: agentActivity)
             let flags = projectFlags(entry, shared: shared)
-            let idleNow = flags.idle && !live.contains(where: isAwake)
+            let idleNow = flags.idle && !live.contains(where: { isAwake($0) })
             let group = CompanionProjectGroup(entry: entry, isPinned: flags.pinned, isIdle: idleNow,
                                               tree: tree, liveStatus: liveStatus(live))
             if flags.pinned { pinned.append(group) } else if idleNow { idle.append(group) } else { active.append(group) }
@@ -269,14 +269,14 @@ struct CompanionHomeLayout: Sendable, Equatable {
         if entry.linkedMembers.isEmpty {
             guard entry.host.showsCurrentWork else { return [] }
             var agents = entry.project.agents
-            agents.removeAll(where: CompanionFinishedRuns.hasFinished)
+            agents.removeAll { CompanionFinishedRuns.hasFinished($0) }
             return agents
         }
         // Exclude exited agents before copying across linked projects.
         var live: [CompanionAgent] = []
         for member in entry.linkedMembers where member.host.showsCurrentWork {
             let agents = member.project.agents
-            if agents.contains(where: CompanionFinishedRuns.hasFinished) {
+            if agents.contains(where: { CompanionFinishedRuns.hasFinished($0) }) {
                 for agent in agents where !CompanionFinishedRuns.hasFinished(agent) { live.append(agent) }
             } else if live.isEmpty {
                 live = agents
