@@ -249,6 +249,27 @@ import Testing
         let oversized = try await h.service.content(.file("report.woff2"), target: h.target)
         #expect(oversized.kind == "font" && oversized.bytes == font && oversized.mimeType == "font/woff2" && oversized.tooLarge)
 
+        await h.transport.setRead("chatContent", .object(["kind": .string("other"), "name": .string("report.woff2"),
+            "size": .integer(Int64(font.count)), "mimeType": .string("font/woff2"), "base64": .string(font.base64EncodedString())]))
+        let desktopFont = try await h.service.htmlSiblingContent(.file("report.woff2"), target: h.target)
+        #expect(desktopFont.kind == "other" && desktopFont.bytes == font && desktopFont.mimeType == "font/woff2")
+        #expect(try CompanionHTMLSiblingAsset(desktopFont).bytes == font)
+
+        let refusedResponses: [[String: AnnexJSON]] = [
+            ["name": .string("report.woff2")],
+            ["name": .string("fake.bin"), "mimeType": .string("font/woff2"), "base64": .string(font.base64EncodedString())],
+            ["name": .string("report.woff2"), "size": .integer(Int64(CompanionHTMLSiblingLimits.fontBytes + 1)),
+             "mimeType": .string("font/woff2"), "base64": .string(font.base64EncodedString())]
+        ]
+        for response in refusedResponses {
+            var wire = response
+            wire["kind"] = .string("other")
+            await h.transport.setRead("chatContent", .object(wire))
+            let refused = try await h.service.htmlSiblingContent(.file("report.woff2"), target: h.target)
+            #expect(refused.kind == "other" && refused.bytes == nil && refused.mimeType == nil)
+            #expect(throws: CompanionHTMLSiblingError.refused) { try CompanionHTMLSiblingAsset(refused) }
+        }
+
         await h.transport.setRead("chatContent", .object(["kind": .string("script"), "name": .string("data.json"), "text": .string(source)]))
         let mislabeled = try await h.service.content(.file("data.json"), target: h.target)
         #expect(mislabeled.kind == "other" && mislabeled.text == nil)
@@ -300,11 +321,8 @@ import Testing
                 "base64": .string(data.base64EncodedString()), "truncated": .bool(true)]))
             let content = try await h.service.content(.file("future.bin"), target: h.target)
             #expect(content.kind == "other" && content.name == "future.bin" && content.pdfBytes == nil)
-            if kind == "other" {
-                #expect(content.bytes == data && content.text != nil && content.mimeType == "image/svg+xml" && content.truncated)
-            } else {
-                #expect(content.bytes == nil && content.text == nil && content.mimeType == nil && !content.truncated)
-            }
+            #expect(content.bytes == nil && content.text == nil && content.mimeType == nil)
+            #expect(content.truncated == (kind == "other"))
         }
         let malformed: [AnnexJSON] = [
             .object(["name": .string("a.bin")]), .object(["kind": .integer(1), "name": .string("a.bin")]),

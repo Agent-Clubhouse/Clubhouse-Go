@@ -14,6 +14,7 @@ nonisolated enum CompanionHTMLSiblingLimits {
     static let reads = 1024
     static let readBytes = 512 * 1024 * 1024
     static let pathLength = 1024
+    static let fontBytes = 4 * 1024 * 1024
 }
 
 /// The throwaway origin of one admitted page.
@@ -161,35 +162,45 @@ nonisolated struct CompanionHTMLSiblingAsset: Equatable, Sendable {
         "video/webm", "video/mp4", "video/ogg",
         "audio/mpeg", "audio/mp4", "audio/aac", "audio/wav", "audio/ogg", "audio/flac", "audio/webm"
     ]
-    static let fontMIMETypes: Set<String> = ["font/woff2", "font/woff", "font/ttf", "font/otf", "font/collection"]
+    private static let fontMIMEByExtension = ["woff2": "font/woff2", "woff": "font/woff", "ttf": "font/ttf",
+                                              "otf": "font/otf", "ttc": "font/collection", "otc": "font/collection"]
     static let scriptMIMEType = "text/javascript; charset=utf-8"
+
+    private static func filename(_ path: String) -> NSString {
+        (path.replacingOccurrences(of: "\\", with: "/") as NSString).lastPathComponent as NSString
+    }
+
+    static func fontMIMEType(for path: String) -> String? {
+        fontMIMEByExtension[filename(path).pathExtension.lowercased()]
+    }
 
     /// Require the filename and the desktop preview kind to agree before requesting `/content` and again before serving it.
     nonisolated enum FileType: Equatable, Sendable {
         case script, stylesheet, image, media, font
 
         init?(_ name: String) {
-            let filename = (name.replacingOccurrences(of: "\\", with: "/") as NSString).lastPathComponent
-            switch (filename as NSString).pathExtension.lowercased() {
+            let filename = CompanionHTMLSiblingAsset.filename(name)
+            switch filename.pathExtension.lowercased() {
             case "js", "mjs": self = .script
             case "css": self = .stylesheet
             case "apng", "png", "jpg", "jpeg", "jpe", "jfif", "gif", "webp", "svg": self = .image
             // Desktop detects images from their bytes. A suffix-free name can use that same check.
-            case "" where !filename.isEmpty && !filename.contains("."): self = .image
+            case "" where filename.length > 0 && !filename.contains("."): self = .image
             case "mp4", "m4v", "webm", "mov", "ogv", "mp3", "m4a", "aac", "wav", "ogg", "oga", "flac", "opus": self = .media
-            case "woff2", "woff", "ttf", "otf", "ttc", "otc": self = .font
+            case let ext where CompanionHTMLSiblingAsset.fontMIMEByExtension[ext] != nil: self = .font
             default: return nil
             }
         }
 
         @MainActor func admits(kind: String, size: Int?) -> Bool {
-            guard (0...CompanionContent.maximumPreviewBytes).contains(size ?? 0) else { return false }
+            let limit = self == .font ? CompanionHTMLSiblingLimits.fontBytes : CompanionContent.maximumPreviewBytes
+            guard (0...limit).contains(size ?? 0) else { return false }
             switch self {
             case .script: return kind == "text" || kind == "script"
             case .stylesheet: return kind == "text"
             case .image: return kind == "image"
             case .media: return kind == "video" || kind == "audio"
-            case .font: return kind == "font"
+            case .font: return kind == "font" || kind == "other"
             }
         }
     }
@@ -214,14 +225,16 @@ nonisolated struct CompanionHTMLSiblingAsset: Equatable, Sendable {
             guard (content.size ?? 0) <= source.count else { throw CompanionHTMLSiblingError.refused }
             mimeType = type == .script ? Self.scriptMIMEType : "text/css; charset=utf-8"
             bytes = source
-        case .image, .media, .font:
-            let allowed = switch type {
-            case .image: Self.images
-            case .media: Self.media
-            default: Self.fontMIMETypes
-            }
+        case .image, .media:
+            let allowed = type == .image ? Self.images : Self.media
             guard let mime = content.mimeType, allowed.contains(mime), let bytes = content.bytes, !bytes.isEmpty,
                   bytes.count <= CompanionContent.maximumPreviewBytes else { throw CompanionHTMLSiblingError.refused }
+            mimeType = mime
+            self.bytes = bytes
+        case .font:
+            guard let mime = content.mimeType, mime == Self.fontMIMEType(for: content.name), let bytes = content.bytes,
+                  !bytes.isEmpty, bytes.count <= CompanionHTMLSiblingLimits.fontBytes,
+                  (content.size ?? 0) <= bytes.count else { throw CompanionHTMLSiblingError.refused }
             mimeType = mime
             self.bytes = bytes
         }

@@ -121,20 +121,13 @@ import WebKit
         try await view.callAsyncJavaScript(script, contentWorld: .page) as? String
     }
     private static let widths = "return ['eager','lazy','lightbox'].map(id=>document.getElementById(id).naturalWidth).join(',')"
-    // A synthetic TrueType font with one triangular A glyph, generated for this test.
+    // A synthetic WOFF2 font with one triangular A glyph, generated for this test.
     private static let fixtureFont = Data(base64Encoded: """
-    AAEAAAAKAIAAAwAgT1MvMkUhRP0AAAEoAAAAYGNtYXAADACUAAABkAAAADRnbHlmApE6VgAAAcwAAAAaaGVhZDDs46gAAACsAAAA
-    NmhoZWEGEAKMAAAA5AAAACRobXR4AyAAAAAAAYgAAAAGbG9jYQANAAAAAAHEAAAABm1heHAABAAFAAABCAAAACBuYW1ljVdh3QAA
-    AegAAAFEcG9zdAAoAAAAAAMsAAAAJgABAAAAAQAAhsELF18PPPUAAQPoAAAAAOdcUAYAAAAA51xQBgAZAAADBwK8AAAAAwACAAAA
-    AAAAAAEAAAMg/zgAAAMgAAAAMgLuAAEAAAAAAAAAAAAAAAAAAAABAAEAAAACAAMAAQAAAAAAAgAAAAAAAAAAAAAAAAAAAAAAAwMg
-    AZAABQAEAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAABAAAAAAAAAAAAAAAAPz8/PwAAAEEAQQMg/zgAAAMgAMgA
-    AAAAAAAAAAAAAAAAAAAgAAADIAAAAAAAAAAAAAIAAAADAAAAFAADAAEAAAAUAAQAIAAAAAQABAABAAAAQf//AAAAQf///8AAAQAA
-    AAAAAAAAAA0AAAABABkAAAMHArwAAgAAMwEBGQF3AXcCvP1EAAAAAAAKAH4AAQAAAAAAAQAPAAAAAQAAAAAAAgAHAA8AAQAAAAAA
-    AwAVABYAAQAAAAAABAAXACsAAQAAAAAABgAVABYAAwABBAkAAQAeAEIAAwABBAkAAgAOAGAAAwABBAkAAwAqAG4AAwABBAkABAAu
-    AJgAAwABBAkABgAqAG5HbyBIVE1MIEZpeHR1cmVSZWd1bGFyR29IVE1MRml4dHVyZS1SZWd1bGFyR28gSFRNTCBGaXh0dXJlIFJl
-    Z3VsYXIARwBvACAASABUAE0ATAAgAEYAaQB4AHQAdQByAGUAUgBlAGcAdQBsAGEAcgBHAG8ASABUAE0ATABGAGkAeAB0AHUAcgBl
-    AC0AUgBlAGcAdQBsAGEAcgBHAG8AIABIAFQATQBMACAARgBpAHgAdAB1AHIAZQAgAFIAZQBnAHUAbABhAHIAAgAAAAAAAAAAAAAA
-    AAAAAAAAAAAAAAAAAAAAAAAAAAACAAAAJAAA
+    d09GMgABAAAAAAFsAAoAAAAAA1QAAAElAAEAAAAAAAAAAAAAAAAAAAAAAAAAAAAABmAANAocNgE2AiQDBgsGAAQgBYJEByYbswIA
+    Lgps5zSpVLnp3JS6Mgz5KR76xtqfnT1DxJNoNi1Bu0UiJdMCj0xJVAiFfEfnFknj2YG8wDo8ogvSvdJ28x8Yx/K2LgXpsl7tNza/
+    mU3q1j8omiBnRRSsqyLdpsqclyCFEvR19Z3MpaChQh0Ix7gGp6Rc6kYu+QYALIGCxJgUGFMtoaoCp12rUxYACqgIJJqACojsfSK+
+    bR0IBG9fP0EmHPxzkX/wexsyOd3ypslW+UQqILiDyX4pFI7ucwgUKUABAECPdzgIgwhQtAwKkMZNCFBN2hCgadyEFLUjLDjboxjw
+    iLTuFdW2D2728vX24Cx1//2czRdUlgSHhFSOR/CdmGEDbqQ8LnBl8Ls9To1Yo/OYFcRTsoe06uQWxACh0AyvAQ==
     """, options: .ignoreUnknownCharacters)!
 
     private static let storageProbe = """
@@ -177,10 +170,10 @@ import WebKit
     func testClassicScriptsModulesFontsAndMediaWorkInAnOpaquePreview() async throws {
         let desktop = try await reportDesktop()
         desktop.add("report.css", kind: "text", type: nil, text: """
-        @font-face { font-family: Report; src: url(fonts/report.ttf) format('truetype'); }
+        @font-face { font-family: Report; src: url(fonts/report.woff2) format('woff2'); }
         #styled { color: rgb(1, 2, 3); font-family: Report; }
         """)
-        desktop.add("fonts/report.ttf", kind: "font", type: "font/ttf", bytes: Self.fixtureFont)
+        desktop.add("fonts/report.woff2", kind: "other", type: "font/woff2", bytes: Self.fixtureFont)
         // A mono, 8-bit PCM WAV with one second of silence at 8 kHz.
         let waveHeader: [UInt8] = [82, 73, 70, 70, 100, 31, 0, 0, 87, 65, 86, 69, 102, 109, 116, 32, 16, 0, 0, 0,
                                    1, 0, 1, 0, 64, 31, 0, 0, 64, 31, 0, 0, 1, 0, 8, 0, 100, 97, 116, 97, 64, 31, 0, 0]
@@ -253,8 +246,8 @@ import WebKit
             XCTAssertEqual(reply.value(forHTTPHeaderField: "Content-Type"), "text/javascript; charset=utf-8")
             XCTAssertEqual(reply.value(forHTTPHeaderField: "Access-Control-Allow-Origin"), "*")
         }
-        let font = try response("report.ttf")
-        XCTAssertEqual(font.value(forHTTPHeaderField: "Content-Type"), "font/ttf")
+        let font = try response("report.woff2")
+        XCTAssertEqual(font.value(forHTTPHeaderField: "Content-Type"), "font/woff2")
         XCTAssertEqual(font.value(forHTTPHeaderField: "Access-Control-Allow-Origin"), "*")
         XCTAssertEqual(try response("cue.wav").value(forHTTPHeaderField: "Content-Type"), "audio/wav")
         let ranges = traffic.filter { $0.0.url?.lastPathComponent == "clip.mp4" && $0.0.value(forHTTPHeaderField: "Range") != nil }
@@ -302,6 +295,8 @@ import WebKit
         desktop.add("report.css", kind: "text", type: nil, text: "globalThis.escaped = true;")
         desktop.add("module.js", kind: "image")
         desktop.add("changed.js", kind: "image"); desktop.resolvedKind["changed.js"] = "text"
+        desktop.files["legacy.woff2"] = .init(kind: "other", name: "legacy.woff2")
+        desktop.add("fake.bin", kind: "other", type: "font/woff2", bytes: Self.fixtureFont)
         desktop.add("frame.html", kind: "text", type: "text/html", text: "<script>parent.escaped=1</script>")
         desktop.add("data.json", kind: "text", type: "application/json", text: "globalThis.escaped = true;"); desktop.add("x.png")
         let refusedScripts = ["module.js", "changed.js", "truncated.js", "outside.js", "../escape.js", "data.json", "index.html", "report.css",
@@ -317,6 +312,8 @@ import WebKit
         """, desktop: desktop, recordSchemeTraffic: true)
         let state = try await run("""
         const tried = [];
+        const fonts = await Promise.all(['legacy.woff2', 'fake.bin'].map(url =>
+          new FontFace('RefusedFont', 'url(' + url + ')').load().then(() => 'open', () => 'denied')));
         for (const url of ['x.png', 'data.json', 'app.js', 'https://siblings.html-preview-test.invalid/fetch', '\(trap.http)/fetch']) {
           try { await fetch(url); tried.push('open'); } catch { tried.push('denied'); }
         }
@@ -332,17 +329,17 @@ import WebKit
             s.onerror = () => r('denied');
           } catch { r('denied'); }
         });
-        return [tried.join(','), socket, typeof navigator.sendBeacon, globalThis.appLoaded, typeof globalThis.escaped,
+        return [fonts.join(','), tried.join(','), socket, typeof navigator.sendBeacon, globalThis.appLoaded, typeof globalThis.escaped,
           [...document.images].map(i => i.naturalWidth).join(''), document.querySelectorAll('script[data-blocked]').length].join('|');
         """, in: view)
-        XCTAssertEqual(state, "denied,denied,denied,denied,denied,denied,denied|denied|undefined|true|undefined|" + String(repeating: "0", count: 15) + "|\(refusedScripts.count)")
-        XCTAssertEqual(Set(desktop.read), ["/site/app.js", "/site/changed.js", "/site/truncated.js", "/site/report.css"])
+        XCTAssertEqual(state, "denied,denied|denied,denied,denied,denied,denied,denied,denied|denied|undefined|true|undefined|" + String(repeating: "0", count: 15) + "|\(refusedScripts.count)")
+        XCTAssertEqual(Set(desktop.read), ["/site/app.js", "/site/changed.js", "/site/truncated.js", "/site/report.css", "/site/legacy.woff2"])
         XCTAssertEqual(schemeProbe?.responses.compactMap { $0.0.url?.lastPathComponent }.sorted(), ["app.js", "document", "report.css"])
         let stylesheet = try XCTUnwrap(schemeProbe?.responses.first { $0.0.url?.lastPathComponent == "report.css" }?.1)
         XCTAssertEqual(stylesheet.value(forHTTPHeaderField: "Content-Type"), "text/css; charset=utf-8")
         XCTAssertEqual(stylesheet.value(forHTTPHeaderField: "X-Content-Type-Options"), "nosniff")
         let asked = Set(desktop.resolved)
-        XCTAssertEqual(asked, ["index.html", "/site/app.js", "/site/escape.png", "/site/neighbour.png", "/site/module.js", "/site/changed.js", "/site/truncated.js", "/site/outside.js", "/site/report.css"])
+        XCTAssertEqual(asked, ["index.html", "/site/app.js", "/site/escape.png", "/site/neighbour.png", "/site/module.js", "/site/changed.js", "/site/truncated.js", "/site/outside.js", "/site/report.css", "/site/legacy.woff2"])
         XCTAssertEqual(trap.snapshot.tcpConnections, 0)
         XCTAssertEqual(trap.snapshot.datagrams, 0)
     }

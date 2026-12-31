@@ -121,7 +121,7 @@ struct CompanionHTMLSiblingPolicyTests {
     @Test func testOnlyAllowedTypesBecomeAssets() throws {
         for (kind, name, type) in [("image", "a.png", "image/png"), ("image", "avatar", "image/png"), ("image", "animation.apng", "image/png"),
                                    ("image", "a.svg", "image/svg+xml"), ("video", "a.webm", "video/webm"),
-                                   ("audio", "a.mp3", "audio/mpeg"), ("font", "a.woff2", "font/woff2")] {
+                                   ("audio", "a.mp3", "audio/mpeg"), ("font", "a.woff2", "font/woff2"), ("other", "a.woff2", "font/woff2")] {
             #expect(try asset(kind, name, type).mimeType == type)
         }
         #expect(try asset("text", "a.CSS", nil, text: "a{}").mimeType == "text/css; charset=utf-8")
@@ -136,6 +136,10 @@ struct CompanionHTMLSiblingPolicyTests {
         for content in [CompanionContent(kind: "image", name: "a.png", mimeType: "image/png", bytes: Data([1]), tooLarge: true),
                         CompanionContent(kind: "text", name: "a.css", text: "a{}", truncated: true),
                         CompanionContent(kind: "text", name: "a.css", size: 6, text: "a{}"),
+                        CompanionContent(kind: "other", name: "font.woff2"),
+                        CompanionContent(kind: "other", name: "font.woff2", mimeType: "font/ttf", bytes: Data([1])),
+                        CompanionContent(kind: "other", name: "font.bin", mimeType: "font/woff2", bytes: Data([1])),
+                        CompanionContent(kind: "other", name: "font.woff2", mimeType: "font/woff2", bytes: Data(repeating: 0, count: CompanionHTMLSiblingLimits.fontBytes + 1)),
                         CompanionContent(kind: "image", name: "a.png", mimeType: "image/png", bytes: Data())] {
             #expect(throws: CompanionHTMLSiblingError.refused) { try CompanionHTMLSiblingAsset(content) }
         }
@@ -197,7 +201,7 @@ struct CompanionHTMLSiblingPolicyTests {
             #expect(headers["X-Content-Type-Options"] == "nosniff" && headers["Referrer-Policy"] == "no-referrer" && headers["Cache-Control"] == "no-store")
             #expect(headers["Access-Control-Allow-Origin"] == nil)
         }
-        let font = try self.asset("font", "a.woff2", "font/woff2").response(range: nil)
+        let font = try self.asset("other", "a.woff2", "font/woff2").response(range: nil)
         #expect(font.headers["Content-Type"] == "font/woff2" && font.headers["Access-Control-Allow-Origin"] == "*")
         #expect(font.headers["Access-Control-Allow-Credentials"] == nil)
     }
@@ -278,6 +282,21 @@ struct CompanionHTMLSiblingPolicyTests {
         for name in ["changed.js", "short.js", "renamed.js"] {
             await #expect(throws: CompanionHTMLSiblingError.refused) { try await load(loader, name).get() }
         }
+    }
+
+    @Test func testDesktopOtherKindRequiresADecodedFontPayload() async throws {
+        let desktop = SiblingDesktop()
+        let bytes = Data("wOF2".utf8)
+        for name in ["report.woff2", "legacy.woff2", "fake.bin"] { desktop.add(name, kind: "other", size: bytes.count) }
+        desktop.add("large.woff2", kind: "other", size: CompanionHTMLSiblingLimits.fontBytes + 1)
+        desktop.content["/site/report.woff2"] = .init(kind: "other", name: "report.woff2", mimeType: "font/woff2", size: bytes.count, bytes: bytes)
+        desktop.content["/site/legacy.woff2"] = .init(kind: "other", name: "legacy.woff2", size: bytes.count)
+        let loader = CompanionHTMLSiblingLoader(desktop.source)
+        #expect(try await load(loader, "report.woff2").get().bytes == bytes)
+        for name in ["legacy.woff2", "fake.bin", "large.woff2"] {
+            await #expect(throws: CompanionHTMLSiblingError.refused) { try await load(loader, name).get() }
+        }
+        #expect(desktop.read == ["/site/report.woff2", "/site/legacy.woff2"])
     }
 
     @Test func testReadsAreBoundedSharedAndCached() async {

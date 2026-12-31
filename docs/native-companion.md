@@ -44,9 +44,11 @@ Current Desktop `/content` responses send JavaScript and CSS as `{ kind: "text",
 `.js` or `.mjs` name is refused. Go also accepts a future `kind: "script"` response with UTF-8 `base64` bytes or `text`,
 up to the 8 MiB decoded asset limit for sibling scripts. Ordinary text previews, including scripts opened directly,
 keep the 512 KiB wire limit plus two bytes for a UTF-8 replacement character at the truncation boundary.
-Desktop already supplies images and media as typed `base64` bytes.
-Older Desktops report fonts as `kind: "other"` without bytes. Font previews require Desktop to report `font`
-and supply bytes with an allowed font MIME type.
+Desktop supplies images and media as typed `base64` bytes up to 8 MiB. Desktop #6874 (`77a541e1`) supplies
+signature-verified `.woff`, `.woff2`, `.otf`, and `.ttf` files as `kind: "other"` with a matching font MIME type
+and `base64` bytes up to 4 MiB. Larger fonts return `tooLarge` without bytes. Older Desktops and files with invalid
+font signatures return `kind: "other"` without a font payload, so Go refuses to serve them. Go also accepts a
+future `kind: "font"` payload with the same filename, MIME, and byte checks.
 
 PDF, image and other binary previews hold at most 8 MiB of decoded bytes (`CompanionContent.maximumPreviewBytes`,
 12 MiB encoded on the wire). PDFKit opens the bytes in memory with no document URL, and only for content the desktop

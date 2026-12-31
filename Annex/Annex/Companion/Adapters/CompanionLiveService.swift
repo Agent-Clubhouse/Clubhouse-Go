@@ -879,21 +879,30 @@ import ClubhouseTransport
                              truncated: listing.truncated, zipListing: listing)
             }
             let declaredMIME = value["mimeType"]?.string
+            let size = value["size"]?.integer.flatMap { $0 >= 0 ? Int(exactly: $0) : nil }
+            let tooLarge = value["tooLarge"].boolValue
+            let truncated = value["truncated"].boolValue
             let mimeType: String?
             switch kind {
-            case "image", "text", "video", "audio", "pdf", "other":
+            case "image", "text", "video", "audio", "pdf":
                 mimeType = declaredMIME
             case "script" where fileType == .script:
                 mimeType = CompanionHTMLSiblingAsset.scriptMIMEType
-            case "font" where fileType == .font:
-                mimeType = declaredMIME.flatMap { CompanionHTMLSiblingAsset.fontMIMETypes.contains($0) ? $0 : nil }
+            case "font", "other":
+                // Desktop reports signature-verified fonts under its existing "other" kind.
+                let expectedMIME = CompanionHTMLSiblingAsset.fontMIMEType(for: name)
+                let fontTooLarge = expectedMIME != nil && max(size ?? 0, bytes?.count ?? 0) > CompanionHTMLSiblingLimits.fontBytes
+                guard let declaredMIME, declaredMIME == expectedMIME, let bytes, !bytes.isEmpty, !fontTooLarge else {
+                    return .init(kind: kind, name: name, size: size, truncated: truncated, tooLarge: tooLarge || fontTooLarge)
+                }
+                return .init(kind: kind, name: name, mimeType: declaredMIME, size: size, bytes: bytes,
+                             truncated: truncated, tooLarge: tooLarge)
             default:
                 // Unknown kinds carry metadata only.
-                return .init(kind: "other", name: name, size: value["size"]?.integer.flatMap { $0 >= 0 ? Int(exactly: $0) : nil }, tooLarge: value["tooLarge"].boolValue)
+                return .init(kind: "other", name: name, size: size, tooLarge: tooLarge)
             }
-            return .init(kind: kind, name: name, mimeType: mimeType,
-                         size: value["size"]?.integer.flatMap { $0 >= 0 ? Int(exactly: $0) : nil }, bytes: bytes,
-                         text: value["text"]?.string, truncated: value["truncated"].boolValue, tooLarge: value["tooLarge"].boolValue)
+            return .init(kind: kind, name: name, mimeType: mimeType, size: size, bytes: bytes,
+                         text: value["text"]?.string, truncated: truncated, tooLarge: tooLarge)
     }
 
     /// A preview refusal does not establish that mobile control or pairing is missing.
