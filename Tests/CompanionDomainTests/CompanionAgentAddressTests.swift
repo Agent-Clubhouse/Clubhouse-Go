@@ -199,6 +199,31 @@ import Testing
         #expect(resolver.resolve(.init(agentID: "agent@\(Harness.hostID)", name: "Local"))?.name == "Local")
     }
 
+    @Test func hostStateTracksLocalAndRemoteSendersThroughDispatcherAndHostChanges() {
+        let here = host(Harness.hostID, name: "Laptop", agents: [agent("agent", name: "Local", host: Harness.hostID)])
+        var studio = host(Self.otherID.uppercased(), name: "Studio", agents: [])
+        var dispatcher = agent("agent", name: "Guide", host: studio.id, project: CompanionDispatcher.defaultProjectID)
+        dispatcher.isDispatcher = true
+        studio.dispatcher = .init(enabled: true, agent: dispatcher)
+        let sender = CompanionRoutedMessagePart.Sender(agentID: "agent@\(Self.otherID)", name: "Fallback")
+        let state = CompanionHostState(host: here, allHosts: [here, studio], catalog: .init())
+        let saved = state.senderResolver
+        #expect(saved.resolve(sender)?.name == "Guide on Studio")
+        #expect(saved.resolve(.init(agentID: "agent", name: ""))?.name == "Local")
+
+        studio.name = "Office"
+        studio.dispatcher?.agent?.name = "Guide on Office"
+        state.update(host: here, allHosts: [studio, here], catalog: .init())
+        #expect(state.senderResolver.resolve(sender)?.name == "Guide on Office")
+        studio.dispatcher?.enabled = false
+        state.update(host: here, allHosts: [studio, here], catalog: .init())
+        #expect(state.senderResolver.resolve(sender) == nil)
+        #expect(state.senderResolver.avatarIdentity(for: sender)?.name == "Fallback on Office")
+        state.update(host: nil, allHosts: [studio], catalog: .init())
+        #expect(state.senderResolver == CompanionSenderResolver(agents: []))
+        #expect(saved.resolve(sender)?.name == "Guide on Studio")
+    }
+
     @Test func aSenderTheMachineDoesntListKeepsItsNameWithTheMachine() {
         let here = host(Harness.hostID, name: "Laptop", agents: [agent("agent", name: "Local", host: Harness.hostID)])
         let studio = host(Self.otherID, name: "Studio Mac", agents: [])
