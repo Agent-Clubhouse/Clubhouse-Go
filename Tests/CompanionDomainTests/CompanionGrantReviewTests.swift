@@ -332,6 +332,28 @@ private func body(_ request: CompanionGrantRequest, _ answer: AnnexCommand.Grant
         #expect(values("Size", file).count == 1 && values("Expires", file).first?.contains("2026") == true)
     }
 
+    @Test func disposingHelpersWarnsOfTheirLossWhenTheAgentsWorktreeIsKept() throws {
+        func deletion(helpers: String) throws -> CompanionGrantReviewSection {
+            try #require(try summary("deleteReview", """
+            {"items":[{"status":"ready","worktree":"keep","helpers":"\(helpers)",
+              "target":{"name":"w","work":{"hasRemote":false}},
+              "helperTargets":[{"name":"helper","work":{"isValid":true,"hasRemote":false},"later":"x"}]}]}
+            """).first)
+        }
+        let disposed = try deletion(helpers: "dispose")
+        #expect(disposed.warnings == ["helper has no remote, so its commits are only on this computer."])
+        #expect(disposed.notes.contains { $0.contains("nested repositories") })
+        #expect(values("Helper helper: later", [disposed]) == ["x"])
+        let kept = try deletion(helpers: "keep")
+        #expect(kept.warnings.isEmpty && kept.notes.isEmpty)
+    }
+
+    @Test func aBlankAccessLevelOrProjectPathHidesNothing() throws {
+        let agent = try summary("agentReview", #"{"name":"a","projectId":"p1","settings":{"access":"","freeAgentMode":true}}"#)
+        #expect(values("Access", agent) == ["Free Agent Mode"] && agent[0].warnings.count == 1)
+        #expect(values("Project", agent) == ["p1"])
+    }
+
     @Test func aReviewInAnUnexpectedShapeIsStillShown() throws {
         #expect(values("Review", try summary("agentReview", #""surprise""#)) == ["surprise"])
         #expect(values("MCP servers", try summary("agentReview", #"{"setup":{"mcps":"all"}}"#)) == ["all"])

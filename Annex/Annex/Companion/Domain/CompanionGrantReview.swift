@@ -339,11 +339,11 @@ struct CompanionGrantReviewSection: Identifiable, Equatable {
         var rows = [
             row("Name", review["name"]),
             .init(label: "Template", value: text(review["templateName"]) ?? text(review["templateId"]) ?? "From scratch"),
-            row("Project", review["projectPath"])
+            row("Project", review["projectPath"]) ?? row("Project", review["projectId"])
         ].compactMap { $0 }
         var warnings: [String] = []
         if let settings {
-            let access = settings["access"].flatMap { $0 == .null ? nil : $0 }
+            let access = settings["access"].flatMap { text($0) == nil ? nil : $0 }
             let freeAgent = access == nil && settings["freeAgentMode"] == .bool(true)
             rows += [row("CLI", settings["orchestrator"]), row("Model", settings["model"]), row("Effort", settings["effort"]),
                      row("Context window", settings["contextWindow"]),
@@ -455,8 +455,9 @@ struct CompanionGrantReviewSection: Identifiable, Equatable {
             var warnings: [String] = []
             if item["mode"] == .string("save-patch") { warnings.append("Saves its work as a patch, then deletes the agent and its worktree.") }
             if item["force"].boolValue { warnings.append("Force is on: work that would be lost doesn’t stop this deletion.") }
-            let helpers = items(item["helperTargets"])
-            for subject in [target].compactMap({ $0 }) + helpers {
+            let helpers = items(item["helperTargets"]), disposesHelpers = item["helpers"] == .string("dispose")
+            // Each agent with whether its own worktree goes: disposing a helper deletes its folder even when the parent's is kept.
+            for (subject, losesWorktree) in [target].compactMap({ $0 }).map({ ($0, deletes) }) + helpers.map({ ($0, disposesHelpers) }) {
                 let who = text(subject["name"]) ?? text(subject["agentId"]) ?? "Agent", work = subject["work"]
                 let files = items(work?["uncommittedFiles"]).count, commits = items(work?["unpushedCommits"]).count
                 if let error = text(work?["checkError"]) { warnings.append("Couldn’t check \(who) for unsaved work: \(error)") }
@@ -464,7 +465,7 @@ struct CompanionGrantReviewSection: Identifiable, Equatable {
                 if files + commits > 0 {
                     warnings.append("\(who) has \(files) uncommitted \(files == 1 ? "file" : "files") and \(commits) unpushed \(commits == 1 ? "commit" : "commits").")
                 }
-                if deletes, work?["hasRemote"] == .bool(false), work?["plainFolder"] != .bool(true) {
+                if losesWorktree, work?["hasRemote"] == .bool(false), work?["plainFolder"] != .bool(true) {
                     warnings.append("\(who) has no remote, so its commits are only on this computer.")
                 }
                 if work?["plainFolder"] == .bool(true) { warnings.append("\(who) works in a plain folder, not a git worktree.") }
@@ -478,14 +479,19 @@ struct CompanionGrantReviewSection: Identifiable, Equatable {
                 row("Project", target?["project"] ?? item["requestedProject"]),
                 .init(label: "Worktree", value: deletes ? "Delete" : "Keep"),
                 row("Folder", target?["worktreePath"]), row("Branch", target?["branch"]),
-                .init(label: "Helpers", value: item["helpers"] == .string("dispose") ? "Delete" : "Keep"),
+                .init(label: "Helpers", value: disposesHelpers ? "Delete" : "Keep"),
                 helperList.isEmpty ? nil : .init(label: "Its helpers", value: helperList.joined(separator: ", "))
             ].compactMap { $0 }
-            if let target { rows += others(target, ["project", "agentId", "name", "worktreePath", "branch", "work"], under: "Agent") }
+            let agentFields: Set = ["project", "agentId", "name", "worktreePath", "branch", "work"]
+            if let target { rows += others(target, agentFields, under: "Agent") }
+            for helper in helpers {
+                guard case .object = helper else { continue }
+                rows += others(helper, agentFields, under: "Helper \(text(helper["name"]) ?? text(helper["agentId"]) ?? "Agent")")
+            }
             rows += others(item, ["index", "requestedProject", "requestedAgent", "status", "reason", "target", "worktree", "helpers",
                                   "force", "helperTargets", "mode"])
             return .init(id: "delete-\(index)", title: "Delete \(name)", rows: rows,
-                         notes: deletes ? ["Ignored files and nested repositories aren’t checked, and can be deleted too."] : [], warnings: warnings)
+                         notes: deletes || (disposesHelpers && !helpers.isEmpty) ? ["Ignored files and nested repositories aren’t checked, and can be deleted too."] : [], warnings: warnings)
         }
         let rest = others(review, ["items"])
         if !rest.isEmpty { sections.append(.init(id: "delete-other", title: "Delete agents", rows: rest)) }
