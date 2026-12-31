@@ -2622,12 +2622,15 @@ struct CompanionHelperRequestActions: View {
     }
 }
 
-/// A Clubhouse permission request, as the desktop's Needs you shows it: the host's line for the call, its arguments
-/// in full (Allow once covers exactly these), the agent's reason, what Allow does, and only the answers it takes.
+/// A Clubhouse permission request, as the desktop's Needs you shows it: the host's line for the call, the agent's
+/// reason, what Allow covers, what Allow does, and only the answers it takes.
 struct CompanionGrantRequestActions: View {
     let request: CompanionGrantRequest
     @Bindable var store: CompanionStore
     var showsOpenChat = true
+    /// Whoever holds the raw details open in place of this view, such as the chat's review sheet.
+    var rawDetails: Binding<Bool>? = nil
+    @State private var showsRawDetails = false
     @Environment(\.companionOpenAgent) private var openAgent
     @Environment(\.companionPalette) private var palette
 
@@ -2645,21 +2648,13 @@ struct CompanionGrantRequestActions: View {
                 Text(detail).font(.subheadline).fixedSize(horizontal: false, vertical: true)
                     .accessibilityIdentifier("grant-request-detail")
             }
-            CompanionGrantReviewContent(request: request)
-            if !request.isAppUpdate, let arguments = request.arguments {
-                Text(arguments).font(.caption.monospaced()).textSelection(.enabled)
-                    .fixedSize(horizontal: false, vertical: true)
-                    .frame(maxWidth: .infinity, alignment: .leading)
-                    .padding(10).background(Color(palette.raisedCard), in: RoundedRectangle(cornerRadius: 12, style: .continuous))
-                    .accessibilityLabel("Arguments: \(arguments)")
-                    .accessibilityIdentifier("grant-request-arguments")
-            }
             if let reason = request.reason {
                 Text("“\(reason)”").font(.subheadline.italic()).foregroundStyle(Color(palette.secondaryLabel))
                     .fixedSize(horizontal: false, vertical: true)
                     .accessibilityLabel("Reason: \(reason)")
                     .accessibilityIdentifier("grant-request-reason")
             }
+            CompanionGrantReviewContent(request: request, showsRawDetails: rawDetails ?? $showsRawDetails)
             if review.canAllow, let effect = request.allowEffect ?? (request.isAppUpdate ? CompanionAppUpdateText.restart : nil) {
                 Text(effect).font(.caption).foregroundStyle(Color(palette.secondaryLabel)).fixedSize(horizontal: false, vertical: true)
                     .accessibilityIdentifier("grant-request-effect")

@@ -243,7 +243,9 @@ extension CompanionGrantRequest {
     }
 }
 
-/// A structured review in plain words: labelled values, notes, and code shown whole.
+/// A structured review in plain words: labelled values, notes, and code shown whole. It is what a person reads before
+/// Allow, so every field that matters is here and the raw request can stay closed. A field this version doesn't know
+/// is shown under its own name rather than left to the raw request.
 struct CompanionGrantReviewSection: Identifiable, Equatable {
     struct Row: Equatable { let label: String, value: String }
     let id: String
@@ -253,26 +255,39 @@ struct CompanionGrantReviewSection: Identifiable, Equatable {
     var warnings: [String] = []
     var code: String?
 
-    /// Every review the request carries, then the exact content the digest covers, so nothing is approved unseen.
+    /// The structured reviews a request carries, or the connection change it asks for.
     static func sections(for request: CompanionGrantRequest) -> [Self] {
         var sections: [Self] = []
-        var reviewed: [String: AnnexJSON] = [:]
-        func add(_ key: String, _ value: AnnexJSON?, _ build: (AnnexJSON) -> [Self]) {
-            guard let value = CompanionGrantReview.present(value) else { return }
-            reviewed[key] = value
-            sections += build(value)
+        for (key, value) in reviews(in: request) {
+            guard case .object = value else {
+                sections.append(.init(id: key, title: "Review", rows: [row("Review", value)].compactMap { $0 }))
+                continue
+            }
+            switch key {
+            case "agentReview": sections.append(agent(value))
+            case "importReview": sections.append(repository(value))
+            case "deleteReview": sections += deletions(value)
+            case "remoteCreateReview": sections.append(group(value))
+            case "browserEvaluateReview": sections.append(browser(value))
+            case "grantChangeReview": sections.append(permission(value))
+            default: sections.append(file(value))
+            }
         }
-        add("agentReview", request.agentReview) { [agent($0)] }
-        add("importReview", request.importReview) { [repository($0)] }
-        add("deleteReview", request.deleteReview, deletions)
-        add("remoteCreateReview", request.remoteCreateReview) { [group($0)] }
-        add("browserEvaluateReview", request.browserEvaluateReview) { [browser($0)] }
-        add("grantChangeReview", request.grantChangeReview) { [permission($0)] }
-        add("fileOfferReview", request.fileOfferReview) { [file($0)] }
-        if !reviewed.isEmpty {
-            sections.append(.init(id: "complete", title: "Complete review", code: shown(CompanionCanonicalJSON.readable(.object(reviewed)))))
-        }
+        if sections.isEmpty, let connection = connection(request) { sections.append(connection) }
         return sections
+    }
+
+    /// Every review as sent, on indented lines: the exact content behind the summary.
+    static func rawReview(for request: CompanionGrantRequest) -> String? {
+        let reviewed = Dictionary(uniqueKeysWithValues: reviews(in: request))
+        return reviewed.isEmpty ? nil : shown(CompanionCanonicalJSON.readable(.object(reviewed)))
+    }
+
+    private static func reviews(in request: CompanionGrantRequest) -> [(String, AnnexJSON)] {
+        [("agentReview", request.agentReview), ("importReview", request.importReview), ("deleteReview", request.deleteReview),
+         ("remoteCreateReview", request.remoteCreateReview), ("browserEvaluateReview", request.browserEvaluateReview),
+         ("grantChangeReview", request.grantChangeReview), ("fileOfferReview", request.fileOfferReview)]
+            .compactMap { key, value in CompanionGrantReview.present(value).map { (key, $0) } }
     }
 
     /// Hidden and reordering characters are spelled out, so a name or script can't look like another.
@@ -285,18 +300,138 @@ struct CompanionGrantReviewSection: Identifiable, Equatable {
         }
     }
     private static func row(_ label: String, _ value: AnnexJSON?) -> Row? { text(value).map { .init(label: label, value: $0) } }
-    private static func strings(_ value: AnnexJSON?) -> [String] { value.arrayValue.compactMap(text) }
+    /// A list's items. Something else where a list belongs is one item, so it is still shown.
+    private static func items(_ value: AnnexJSON?) -> [AnnexJSON] {
+        switch value {
+        case nil, .null: []
+        case .array(let values): values
+        case .some(let other): [other]
+        }
+    }
+    private static func strings(_ value: AnnexJSON?) -> [String] { items(value).compactMap(text) }
+    private static func listRow(_ label: String, _ value: AnnexJSON?) -> Row? {
+        guard value != nil, value != .null else { return nil }
+        let entries = strings(value)
+        return .init(label: label, value: entries.isEmpty ? "None" : entries.joined(separator: ", "))
+    }
+    private static func yesNo(_ label: String, _ value: AnnexJSON?) -> Row? {
+        if case .bool(let flag)? = value { return .init(label: label, value: flag ? "Yes" : "No") }
+        return row(label, value)
+    }
+    private static func named(_ label: String, _ value: AnnexJSON?, _ names: [String: String]) -> Row? {
+        text(value).map { .init(label: label, value: names[$0] ?? $0) }
+    }
+    /// Fields `known` doesn't list, under their own names.
+    private static func others(_ value: AnnexJSON?, _ known: Set<String>, under label: String = "") -> [Row] {
+        guard case .object(let fields)? = value else { return [row(label.isEmpty ? "Value" : label, value)].compactMap { $0 } }
+        return fields.keys.filter { !known.contains($0) }.sorted(by: CompanionCanonicalJSON.precedes)
+            .compactMap { row(shown(label.isEmpty ? $0 : "\(label): \($0)"), fields[$0]) }
+    }
+
+    // The desktop's labels for these settings.
+    private static let accessNames = ["plan": "Plan", "ask": "Ask first", "auto_edit": "Auto-accept edits", "auto": "Auto",
+                                      "full_access": "Full access", "bypass": "Full access"]
+    private static let sandboxNames = ["read-only": "Read only", "workspace-write": "Workspace write", "danger-full-access": "No sandbox"]
+    private static let approvalNames = ["untrusted": "Ask for untrusted commands", "on-request": "Ask when needed", "never": "Never ask"]
 
     private static func agent(_ review: AnnexJSON) -> Self {
-        let settings = review["settings"]
-        return .init(id: "agent", title: "New agent", rows: [
+        let settings = review["settings"], setup = review["setup"]
+        var rows = [
             row("Name", review["name"]),
             .init(label: "Template", value: text(review["templateName"]) ?? text(review["templateId"]) ?? "From scratch"),
-            row("Project", review["projectPath"]),
-            row("CLI", settings?["orchestrator"]), row("Model", settings?["model"]), row("Effort", settings?["effort"]),
-            row("Access", settings?["access"]),
-            .init(label: "Connect to Dispatcher", value: review["connectToDispatcher"].boolValue ? "Yes" : "No")
-        ].compactMap { $0 }, notes: strings(review["effects"]))
+            row("Project", review["projectPath"])
+        ].compactMap { $0 }
+        var warnings: [String] = []
+        if let settings {
+            let access = settings["access"].flatMap { $0 == .null ? nil : $0 }
+            let freeAgent = access == nil && settings["freeAgentMode"] == .bool(true)
+            rows += [row("CLI", settings["orchestrator"]), row("Model", settings["model"]), row("Effort", settings["effort"]),
+                     row("Context window", settings["contextWindow"]),
+                     freeAgent ? .init(label: "Access", value: "Free Agent Mode") : named("Access", access, accessNames),
+                     named("Sandbox", settings["sandbox"], sandboxNames),
+                     named("Approval policy", settings["approvalPolicy"], approvalNames),
+                     idleSleep(settings["idleSleep"]),
+                     row("Helper template", settings["helperTemplateId"])].compactMap { $0 }
+            if freeAgent { warnings.append("Free Agent Mode: the agent may act without asking for permission.") }
+            if access == .string("full_access") || access == .string("bypass") {
+                warnings.append("Full access: the agent acts without asking for permission.")
+            }
+            if settings["sandbox"] == .string("danger-full-access") {
+                warnings.append("No sandbox: its commands can reach everything on the computer.")
+            }
+            if settings["approvalPolicy"] == .string("never") { warnings.append("It never asks before running commands.") }
+            if let policy = settings["orchestration"], policy != .null {
+                rows += orchestration(policy)
+                if policy["access"] == .string("bypass") || policy["access"] == .string("full_access") {
+                    warnings.append("Its helpers can get full access.")
+                }
+            }
+            rows += items(settings["grants"]).map(grant)
+            rows += others(settings, ["orchestrator", "model", "effort", "contextWindow", "access", "freeAgentMode", "sandbox",
+                                      "approvalPolicy", "idleSleep", "helperTemplateId", "orchestration", "grants"], under: "Setting")
+        }
+        if let setup, setup != .null {
+            rows += [listRow("MCP servers", setup["mcps"]), listRow("Skills", setup["skills"]),
+                     listRow("Instruction blocks", setup["blocks"]), plugins(setup["plugins"])].compactMap { $0 }
+            rows += others(setup, ["version", "mcps", "skills", "blocks", "plugins", "templateId", "updatedAt"], under: "Setup")
+        }
+        rows.append(.init(label: "Connect to Dispatcher", value: review["connectToDispatcher"].boolValue ? "Yes" : "No"))
+        rows += others(review, ["importId", "projectId", "projectPath", "name", "templateId", "templateName", "settings", "setup",
+                                "connectToDispatcher", "effects"])
+        return .init(id: "agent", title: "New agent", rows: rows, notes: strings(review["effects"]), warnings: warnings)
+    }
+
+    private static func idleSleep(_ value: AnnexJSON?) -> Row? {
+        if value == .string("never") { return .init(label: "Auto-sleep", value: "Never") }
+        if let minutes = value?.int { return .init(label: "Auto-sleep", value: "After \(minutes) minutes idle") }
+        return row("Auto-sleep", value)
+    }
+
+    private static func orchestration(_ policy: AnnexJSON) -> [Row] {
+        [yesNo("Can start helpers", policy["orchestrate"]),
+         named("Helper access", policy["access"], accessNames.merging(["same": "Same as this agent", "standard": "Ask first"]) { $1 }),
+         named("Helper approvals", policy["control"], ["hands-off": "None", "ask-before-start": "Ask before starting",
+                                                       "ask-everything": "Ask before starting and disposing"]),
+         row("Max helpers", policy["maxHelpers"]), yesNo("Helpers in other projects", policy["crossProjectHelpers"]),
+         yesNo("Auto provider for helpers", policy["autoHelpers"]), yesNo("Dispatcher setting", policy["connectToDispatcher"])]
+            .compactMap { $0 }
+            + others(policy, ["orchestrate", "access", "control", "maxHelpers", "crossProjectHelpers", "autoHelpers",
+                              "connectToDispatcher"], under: "Orchestration")
+    }
+
+    private static func grant(_ grant: AnnexJSON) -> Row {
+        guard case .object(let fields) = grant else { return .init(label: "Permission", value: text(grant) ?? "Unknown") }
+        let target = fields["target"]
+        var on = text(target?["kind"]) ?? text(target) ?? "unknown"
+        if case .object = target {
+            let detail = others(target, ["kind"]).map { "\($0.label) \($0.value)" }
+            if !detail.isEmpty { on += " (\(detail.joined(separator: ", ")))" }
+        }
+        let mode = fields["mode"] == .null ? "Removed" : mode(fields["mode"])
+        let rest = others(grant, ["action", "target", "mode"]).map { ", \($0.label) \($0.value)" }.joined()
+        return .init(label: "Permission", value: "\(text(fields["action"]) ?? "Unknown") on \(on) → \(mode)\(rest)")
+    }
+
+    private static func mode(_ value: AnnexJSON?) -> String {
+        switch value?.string {
+        case "off": "Off"
+        case "ask": "Ask first"
+        case "allow": "Allow"
+        default: text(value) ?? "Unknown"
+        }
+    }
+
+    /// The enabled plugins, and what each leaves out.
+    private static func plugins(_ value: AnnexJSON?) -> Row? {
+        guard value != nil, value != .null else { return nil }
+        let enabled = items(value).filter { $0["enabled"] != .bool(false) }.map { plugin in
+            var name = text(plugin["id"]) ?? text(plugin) ?? "Plugin"
+            let excluded = strings(plugin["excludedConstituents"])
+            if !excluded.isEmpty { name += " (without \(excluded.joined(separator: ", ")))" }
+            if case .object = plugin { name += others(plugin, ["id", "enabled", "excludedConstituents"]).map { ", \($0.label) \($0.value)" }.joined() }
+            return name
+        }
+        return .init(label: "Plugins", value: enabled.isEmpty ? "None" : enabled.joined(separator: ", "))
     }
 
     private static func repository(_ review: AnnexJSON) -> Self {
@@ -304,11 +439,13 @@ struct CompanionGrantReviewSection: Identifiable, Equatable {
             row("Repository", review["url"]), row("Branch", review["branch"]), row("Commit", review["commit"]),
             row("Destination", review["destination"]), row("Parent folder", review["parent"]),
             row("Default branch", review["defaultBranch"]), row("Default branch commit", review["headCommit"])
-        ].compactMap { $0 }, notes: strings(review["effects"]))
+        ].compactMap { $0 } + others(review, ["url", "branch", "commit", "destination", "parent", "defaultBranch", "headCommit",
+                                              "effects", "id", "agentId", "createdAt", "expiresAt", "parentIdentity"]),
+              notes: strings(review["effects"]))
     }
 
     private static func deletions(_ review: AnnexJSON) -> [Self] {
-        review["items"].arrayValue.enumerated().map { index, item in
+        var sections: [Self] = items(review["items"]).enumerated().map { index, item in
             let target = item["target"], ready = item["status"] == .string("ready"), deletes = item["worktree"] == .string("delete")
             let name = text(target?["name"]) ?? text(item["requestedAgent"]) ?? "Agent"
             guard ready else {
@@ -318,63 +455,105 @@ struct CompanionGrantReviewSection: Identifiable, Equatable {
             var warnings: [String] = []
             if item["mode"] == .string("save-patch") { warnings.append("Saves its work as a patch, then deletes the agent and its worktree.") }
             if item["force"].boolValue { warnings.append("Force is on: work that would be lost doesn’t stop this deletion.") }
-            let helpers = item["helperTargets"].arrayValue
+            let helpers = items(item["helperTargets"])
             for subject in [target].compactMap({ $0 }) + helpers {
                 let who = text(subject["name"]) ?? text(subject["agentId"]) ?? "Agent", work = subject["work"]
-                let files = work?["uncommittedFiles"].arrayValue.count ?? 0, commits = work?["unpushedCommits"].arrayValue.count ?? 0
+                let files = items(work?["uncommittedFiles"]).count, commits = items(work?["unpushedCommits"]).count
                 if let error = text(work?["checkError"]) { warnings.append("Couldn’t check \(who) for unsaved work: \(error)") }
+                else if work?["isValid"] == .bool(false) { warnings.append("Couldn’t check \(who) for unsaved work.") }
                 if files + commits > 0 {
                     warnings.append("\(who) has \(files) uncommitted \(files == 1 ? "file" : "files") and \(commits) unpushed \(commits == 1 ? "commit" : "commits").")
                 }
+                if deletes, work?["hasRemote"] == .bool(false), work?["plainFolder"] != .bool(true) {
+                    warnings.append("\(who) has no remote, so its commits are only on this computer.")
+                }
+                if work?["plainFolder"] == .bool(true) { warnings.append("\(who) works in a plain folder, not a git worktree.") }
             }
-            return .init(id: "delete-\(index)", title: "Delete \(name)", rows: [
+            let helperList = helpers.map { helper in
+                let place = [text(helper["branch"]), text(helper["worktreePath"])].compactMap { $0 }.joined(separator: ", ")
+                let who = text(helper["name"]) ?? text(helper["agentId"]) ?? text(helper) ?? "Agent"
+                return place.isEmpty ? who : "\(who) (\(place))"
+            }
+            var rows: [Row] = [
                 row("Project", target?["project"] ?? item["requestedProject"]),
                 .init(label: "Worktree", value: deletes ? "Delete" : "Keep"),
                 row("Folder", target?["worktreePath"]), row("Branch", target?["branch"]),
                 .init(label: "Helpers", value: item["helpers"] == .string("dispose") ? "Delete" : "Keep"),
-                helpers.isEmpty ? nil : .init(label: "Its helpers", value: helpers.compactMap { text($0["name"]) ?? text($0["agentId"]) }.joined(separator: ", "))
-            ].compactMap { $0 }, notes: deletes ? ["Ignored files and nested repositories aren’t checked, and can be deleted too."] : [], warnings: warnings)
+                helperList.isEmpty ? nil : .init(label: "Its helpers", value: helperList.joined(separator: ", "))
+            ].compactMap { $0 }
+            if let target { rows += others(target, ["project", "agentId", "name", "worktreePath", "branch", "work"], under: "Agent") }
+            rows += others(item, ["index", "requestedProject", "requestedAgent", "status", "reason", "target", "worktree", "helpers",
+                                  "force", "helperTargets", "mode"])
+            return .init(id: "delete-\(index)", title: "Delete \(name)", rows: rows,
+                         notes: deletes ? ["Ignored files and nested repositories aren’t checked, and can be deleted too."] : [], warnings: warnings)
         }
+        let rest = others(review, ["items"])
+        if !rest.isEmpty { sections.append(.init(id: "delete-other", title: "Delete agents", rows: rest)) }
+        return sections
     }
 
     private static func group(_ review: AnnexJSON) -> Self {
         let excluded = strings(review["excluded"])
         return .init(id: "group", title: "New group project", rows: [
-            row("Asked by", review["machineName"]), row("Name", review["name"]), row("Covers", review["scopeLabel"]),
-            row("Members", review["membershipLabel"]), .init(label: "Left out", value: excluded.isEmpty ? "None" : excluded.joined(separator: ", "))
-        ].compactMap { $0 })
+            row("Asked by", review["machineName"]), row("Machine ID", review["machine"]), row("Name", review["name"]),
+            row("Covers", review["scopeLabel"]), row("Members", review["membershipLabel"]),
+            .init(label: "Left out", value: excluded.isEmpty ? "None" : excluded.joined(separator: ", "))
+        ].compactMap { $0 } + others(review, ["machine", "machineName", "name", "scopeLabel", "membershipLabel", "excluded"]))
     }
 
     private static func browser(_ review: AnnexJSON) -> Self {
-        .init(id: "browser", title: "Code to run in the page", rows: [row("Page", review["url"]), row("Browser", review["widgetId"])].compactMap { $0 },
+        .init(id: "browser", title: "Code to run in the page",
+              rows: [row("Page", review["url"]), row("Browser", review["widgetId"])].compactMap { $0 }
+                  + others(review, ["url", "widgetId", "expression", "agentId", "webContentsId", "uniqueContextId"]),
               warnings: ["This code can read cookies and saved data on the page and make network requests. Only allow it if you trust the agent and all of the code."],
-              code: review["expression"]?.string.map(shown))
+              code: text(review["expression"]))
     }
 
     private static func permission(_ review: AnnexJSON) -> Self {
-        func mode(_ value: AnnexJSON?) -> String {
-            switch value?.string {
-            case "off": "Off"
-            case "ask": "Ask first"
-            case "allow": "Allow"
-            default: text(value) ?? "Unknown"
-            }
-        }
-        return .init(id: "permission", title: "Permission change", rows: [
+        .init(id: "permission", title: "Permission change", rows: [
             .init(label: "Permission", value: text(review["actionLabel"]) ?? text(review["action"]) ?? "Unknown"),
             .init(label: "On", value: text(review["targetLabel"]) ?? text(review["target"]) ?? "Unknown"),
             .init(label: "Change", value: "\(mode(review["beforeMode"])) → \(mode(review["afterMode"]))")
-        ], notes: text(review["widerAskLabel"]).map { ["Still asks first through \($0)."] } ?? [],
-           warnings: review["triggeredByRemote"].boolValue ? ["Asked for during a turn started from another computer."] : [])
+        ] + others(review, ["action", "actionLabel", "target", "targetLabel", "beforeMode", "afterMode", "direction",
+                            "widerAskLabel", "triggeredByRemote"]),
+              notes: text(review["widerAskLabel"]).map { ["Still asks first through \($0)."] } ?? [],
+              warnings: review["triggeredByRemote"].boolValue ? ["Asked for during a turn started from another computer."] : [])
     }
 
     private static func file(_ review: AnnexJSON) -> Self {
         let file = review["file"], sender = review["sender"]
-        let who = sender?["actor"] == .string("human") ? nil : text(sender?["name"])
-        return .init(id: "file", title: "File offer", rows: [
+        var rows: [Row] = [
             row("File", file?["name"]),
-            file?["size"]?.int.map { .init(label: "Size", value: ByteCountFormatter.string(fromByteCount: Int64($0), countStyle: .file)) },
-            row("Type", file?["reportedType"]), who.map { .init(label: "Sent by", value: $0) }, row("From", review["machineName"])
-        ].compactMap { $0 })
+            file?["size"]?.int.map { .init(label: "Size", value: ByteCountFormatter.string(fromByteCount: Int64($0), countStyle: .file)) }
+                ?? row("Size", file?["size"]),
+            row("Type", file?["reportedType"]), row("Sent by", sender?["name"]),
+            named("Sender is", sender?["actor"], ["human": "A person", "agent": "An agent", "dispatcher": "The Dispatcher"]),
+            row("From", review["machineName"]), row("Machine ID", review["machine"]), expiry(review["offerExpiresAt"])
+        ].compactMap { $0 }
+        if let file { rows += others(file, ["name", "size", "reportedType"], under: "File") }
+        if let sender { rows += others(sender, ["name", "actor"], under: "Sender") }
+        rows += others(review, ["offerId", "machine", "machineName", "sender", "file", "offerExpiresAt"])
+        return .init(id: "file", title: "File offer", rows: rows)
+    }
+
+    private static func expiry(_ value: AnnexJSON?) -> Row? {
+        guard let raw = value?.string, let date = try? Date(raw, strategy: Date.ISO8601FormatStyle(includingFractionalSeconds: raw.contains("."))) else {
+            return row("Expires", value)
+        }
+        return .init(label: "Expires", value: date.formatted(date: .abbreviated, time: .shortened))
+    }
+
+    /// A connection change whose arguments read cleanly, in words. Anything else leaves them shown as sent.
+    private static func connection(_ request: CompanionGrantRequest) -> Self? {
+        guard let tool = request.toolName, CompanionGrantReview.connectionView(for: request)?.canonical != nil,
+              let raw = request.rawArguments, let args = try? JSONDecoder().decode(AnnexJSON.self, from: Data(raw.utf8)) else { return nil }
+        let action = ["connect_agents": "Connect agents", "disconnect_agents": "Disconnect agents",
+                      "set_connection_tools": "Change what a connection allows"][tool] ?? shown(tool)
+        let rows: [Row] = [
+            .init(label: "Action", value: action), row("From", args["from"]), row("To", args["to"]),
+            yesNo("Two-way", args["twoWay"] ?? args["two_way"]), listRow("Allow", args["allow"]), listRow("Allow back", args["allow_back"])
+        ].compactMap { $0 }
+        return .init(id: "connection", title: "Connection",
+                     rows: rows + others(args, ["from", "to", "twoWay", "two_way", "allow", "allow_back"]))
     }
 }
