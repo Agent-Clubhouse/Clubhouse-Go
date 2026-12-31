@@ -60,7 +60,7 @@ private func file(named name: String, contents: Data) throws -> NSItemProvider {
     }
 
     @Test func pastedImagesBecomeAttachmentsAndTextIsLeftForTheField() async {
-        let jpeg = image(.jpeg, width: 4000, height: 3000)
+        let jpeg = jpegFixtureWithoutMetadata(image(.jpeg, width: 4000, height: 3000))
         let batch = await CompanionPastedImages.attachments(
             from: [provider([(.png, image(.png))]), text("caption"), provider([(.jpeg, jpeg)])],
             limits: limits, remaining: 3)

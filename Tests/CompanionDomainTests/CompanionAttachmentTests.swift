@@ -47,6 +47,94 @@ private func encode(_ image: CGImage, type: UTType, properties: [CFString: Any] 
     return CGImageDestinationFinalize(destination) ? data as Data : nil
 }
 
+/// Strip the EXIF and Photoshop header segments that ImageIO may synthesize in test fixtures.
+func jpegFixtureWithoutMetadata(_ data: Data) -> Data {
+    let bytes = [UInt8](data)
+    var output = Data(bytes.prefix(2))
+    var offset = 2
+    while offset + 4 <= bytes.count, bytes[offset] == 0xFF, (0xE0...0xEF).contains(bytes[offset + 1]) {
+        let length = Int(bytes[offset + 2]) << 8 | Int(bytes[offset + 3])
+        let end = offset + 2 + length
+        precondition(length >= 2 && end <= bytes.count)
+        if bytes[offset + 1] != 0xE1, bytes[offset + 1] != 0xED { output.append(contentsOf: bytes[offset..<end]) }
+        offset = end
+    }
+    output.append(contentsOf: bytes[offset...])
+    return output
+}
+
+private func bigEndian(_ value: UInt32) -> Data {
+    withUnsafeBytes(of: value.bigEndian) { Data($0) }
+}
+
+private func littleEndian(_ value: UInt32) -> Data {
+    withUnsafeBytes(of: value.littleEndian) { Data($0) }
+}
+
+private func pngChunk(_ name: String, payload: Data = Data()) -> Data {
+    let body = Data(name.utf8) + payload
+    let checksum = body.withUnsafeBytes { buffer in
+        crc32(0, buffer.bindMemory(to: UInt8.self).baseAddress, UInt32(buffer.count))
+    }
+    return bigEndian(UInt32(payload.count)) + body + bigEndian(UInt32(checksum))
+}
+
+private func packedPNG(width: Int, height: Int, opacity: UInt16? = nil) throws -> Data {
+    var scanlines: Data
+    if let opacity {
+        // Unassociated 16-bit RGBA, with deterministic image detail and near-opaque alpha.
+        let rowLength = width * 8 + 1
+        scanlines = Data(count: rowLength * height)
+        scanlines.withUnsafeMutableBytes { (bytes: UnsafeMutableRawBufferPointer) in
+            var seed: UInt32 = 7
+            for row in 0..<height {
+                for column in 0..<width {
+                    let pixel = row * rowLength + 1 + column * 8
+                    for channel in 0..<3 {
+                        seed = seed &* 1_664_525 &+ 1_013_904_223
+                        bytes.storeBytes(of: UInt16(truncatingIfNeeded: seed >> 16).bigEndian,
+                                         toByteOffset: pixel + channel * 2, as: UInt16.self)
+                    }
+                    bytes.storeBytes(of: opacity.bigEndian, toByteOffset: pixel + 6, as: UInt16.self)
+                }
+            }
+        }
+    } else {
+        // Packed 1-bit scanlines for huge images, without allocating a decoded bitmap.
+        scanlines = Data(count: ((width + 7) / 8 + 1) * height)
+    }
+    var size = compressBound(UInt(scanlines.count))
+    var compressed = Data(count: Int(size))
+    let status = compressed.withUnsafeMutableBytes { output in
+        scanlines.withUnsafeBytes { input in
+            compress2(output.bindMemory(to: UInt8.self).baseAddress, &size,
+                      input.bindMemory(to: UInt8.self).baseAddress, UInt(input.count), Z_BEST_SPEED)
+        }
+    }
+    try #require(status == Z_OK)
+    compressed.count = Int(size)
+    let header = bigEndian(UInt32(width)) + bigEndian(UInt32(height)) + Data(opacity == nil ? [1, 0, 0, 0, 0] : [16, 6, 0, 0, 0])
+    return Data([0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A])
+        + pngChunk("IHDR", payload: header) + pngChunk("IDAT", payload: compressed) + pngChunk("IEND")
+}
+
+private func jpegSegment(_ marker: UInt8, _ payload: Data) -> Data {
+    let length = payload.count + 2
+    return Data([0xFF, marker, UInt8(length >> 8), UInt8(truncatingIfNeeded: length)]) + payload
+}
+
+private func webpFixture() throws -> Data {
+    try #require(Data(base64Encoded: "UklGRiIAAABXRUJQVlA4IBYAAAAwAQCdASoBAAEADsD+JaQAA3AAAAAA"))
+}
+
+private func webpChunk(_ type: String, _ payload: Data) -> Data {
+    Data(type.utf8) + littleEndian(UInt32(payload.count)) + payload + Data(count: payload.count % 2)
+}
+
+private func webpContainer(_ chunks: Data) -> Data {
+    Data("RIFF".utf8) + littleEndian(UInt32(chunks.count + 4)) + Data("WEBP".utf8) + chunks
+}
+
 private func properties(_ data: Data) -> [CFString: Any] {
     let source = CGImageSourceCreateWithData(data as CFData, nil)!
     return CGImageSourceCopyPropertiesAtIndex(source, 0, nil) as? [CFString: Any] ?? [:]
@@ -78,10 +166,11 @@ private var cameraMetadata: [CFString: Any] { [
 
     @Test func cleanImagesPassThroughAtOriginalDimensions() throws {
         let png = try #require(encode(bitmap(width: 2796, height: 1290, opaqueAlpha: true), type: .png))
-        let jpeg = try #require(encode(bitmap(width: 4000, height: 3000), type: .jpeg, properties: [kCGImagePropertyOrientation: 1]))
+        let jpeg = jpegFixtureWithoutMetadata(try #require(encode(bitmap(width: 4000, height: 3000), type: .jpeg)))
 
         let gifBytes = NSMutableData()
         let gifEncoder = try #require(CGImageDestinationCreateWithData(gifBytes, UTType.gif.identifier as CFString, 2, nil))
+        CGImageDestinationSetProperties(gifEncoder, [kCGImagePropertyGIFDictionary: [kCGImagePropertyGIFLoopCount: 0]] as CFDictionary)
         let frame = bitmap(width: 80, height: 60)
         let frameProperties = [kCGImagePropertyGIFDictionary: [kCGImagePropertyGIFDelayTime: 0.2]]
         CGImageDestinationAddImage(gifEncoder, frame, frameProperties as CFDictionary)
@@ -92,7 +181,7 @@ private var cameraMetadata: [CFString: Any] { [
         #expect(CGImageSourceGetCount(gifSource) == 2)
 
         // ImageIO can read WebP but doesn't supply a WebP encoder. This is a plain 1×1 VP8 image.
-        let webp = try #require(Data(base64Encoded: "UklGRiIAAABXRUJQVlA4IBYAAAAwAQCdASoBAAEADsD+JaQAA3AAAAAA"))
+        let webp = try webpFixture()
         for (input, mime, width, height) in [(png, "image/png", 2796, 1290), (jpeg, "image/jpeg", 4000, 3000),
                                              (gif, "image/gif", 80, 60), (webp, "image/webp", 1, 1)] {
             let result = try CompanionImageProcessor.process(input, limits: limits)
@@ -102,22 +191,18 @@ private var cameraMetadata: [CFString: Any] { [
         }
     }
 
+    @Test func progressiveJPEGWithMultipleScansPassesThrough() throws {
+        let image = bitmap(width: 200, height: 100, noise: true)
+        let progressive = [kCGImagePropertyJFIFDictionary: [kCGImagePropertyJFIFIsProgressive: true]]
+        let fixture = jpegFixtureWithoutMetadata(try #require(encode(image, type: .jpeg, properties: progressive)))
+        try #require(fixture.range(of: Data([0xff, 0xc2])) != nil, "Fixture contains progressive SOF2")
+        #expect(try CompanionImageProcessor.process(fixture, limits: limits).bytes.data == fixture)
+    }
+
     @Test func theDesktopByteLimitIsInclusive() throws {
-        // Pad a valid JPEG with application segments to reach the exact negotiated limit.
-        let jpeg = try #require(encode(bitmap(width: 20, height: 10), type: .jpeg))
-        var padded = Data(jpeg.prefix(2))
-        var remaining = limits.maxImageBytes - jpeg.count
-        while remaining > 0 {
-            // Don't leave a tail smaller than the four-byte segment header.
-            let size = remaining <= 65_537 ? remaining : min(65_537, remaining - 4)
-            let payloadSize = size - 2
-            padded.append(contentsOf: [0xff, 0xef, UInt8(payloadSize >> 8), UInt8(truncatingIfNeeded: payloadSize)])
-            padded.append(Data(count: size - 4))
-            remaining -= size
-        }
-        padded.append(jpeg.dropFirst(2))
-        #expect(padded.count == limits.maxImageBytes)
-        #expect(try CompanionImageProcessor.process(padded, limits: limits).bytes.data == padded)
+        let jpeg = jpegFixtureWithoutMetadata(try #require(encode(bitmap(width: 20, height: 10), type: .jpeg)))
+        let exact = CompanionAttachmentLimits(imageTypes: limits.imageTypes, maxImageBytes: jpeg.count, maxCount: limits.maxCount)
+        #expect(try CompanionImageProcessor.process(jpeg, limits: exact).bytes.data == jpeg)
     }
 
     @Test(arguments: [UTType.jpeg, .png])
@@ -239,11 +324,16 @@ private var cameraMetadata: [CFString: Any] { [
         let signature = Data([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a])
         let png = try #require(encode(bitmap(width: 30, height: 20), type: .png))
         let jpeg = try #require(encode(bitmap(width: 30, height: 20), type: .jpeg))
-        let bmp = try #require(encode(bitmap(width: 30, height: 20), type: .bmp))
-        let tiff = try #require(encode(bitmap(width: 30, height: 20), type: .tiff))
-        for invalid in [Data(), Data("%PDF-1.7".utf8), Data("<svg></svg>".utf8), bmp, tiff,
-                        signature, signature + Data("spoofed PNG".utf8), Data(png.prefix(png.count / 2)),
-                        Data(png.dropLast()), Data(jpeg.dropLast(2))] {
+        let gif = try #require(encode(bitmap(width: 30, height: 20), type: .gif))
+        let webp = try webpFixture()
+        let fakeAVIF = bigEndian(16) + Data("ftypavif".utf8) + bigEndian(0)
+        let invalidContainers: [Data] = [
+            Data(), Data("%PDF-1.7".utf8), Data("<svg></svg>".utf8), Data("BMgarbage".utf8),
+            Data([0x49, 0x49, 0x2A, 0]), fakeAVIF, signature, signature + Data("spoofed PNG".utf8),
+            Data(png.prefix(png.count / 2)), Data(png.dropLast()), Data(jpeg.dropLast(2)),
+            Data(gif.dropLast()), Data(webp.dropLast())
+        ]
+        for invalid in invalidContainers {
             #expect(throws: CompanionImageProcessor.Failure.unreadable) {
                 try CompanionImageProcessor.process(invalid, limits: limits)
             }
@@ -251,41 +341,164 @@ private var cameraMetadata: [CFString: Any] { [
     }
 
     @Test func rejectsOversizedPNGDimensionsFromTheHeader() throws {
-        func bigEndian(_ value: UInt32) -> [UInt8] {
-            withUnsafeBytes(of: value.bigEndian) { Array($0) }
-        }
-        func chunk(_ name: String, payload: Data = Data()) -> Data {
-            let body = Data(name.utf8) + payload
-            let checksum = body.withUnsafeBytes { buffer in
-                crc32(0, buffer.bindMemory(to: UInt8.self).baseAddress, UInt32(buffer.count))
-            }
-            return Data(bigEndian(UInt32(payload.count))) + body + Data(bigEndian(UInt32(checksum)))
-        }
-
-        for (width, height) in [(CompanionImageProcessor.maximumInputDimension + 1, 1), (4096, 8193)] {
-            // Encode packed 1-bit scanlines directly. Even the oversized fixture needs only 4 MiB of
-            // zero-filled scanlines and no decoded bitmap, while ImageIO sees a valid PNG header.
-            let scanlines = Data(count: ((width + 7) / 8 + 1) * height)
-            var compressedSize = compressBound(UInt(scanlines.count))
-            var compressed = Data(count: Int(compressedSize))
-            let status = compressed.withUnsafeMutableBytes { output in
-                scanlines.withUnsafeBytes { input in
-                    compress2(output.bindMemory(to: UInt8.self).baseAddress, &compressedSize,
-                              input.bindMemory(to: UInt8.self).baseAddress, UInt(input.count), Z_BEST_COMPRESSION)
-                }
-            }
-            try #require(status == Z_OK)
-            compressed.count = Int(compressedSize)
-            let dimensions = bigEndian(UInt32(width)) + bigEndian(UInt32(height))
-            let header = Data(dimensions + [1, 0, 0, 0, 0]) // 1-bit grayscale, standard filters, no interlace.
-            let input = Data([0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A])
-                + chunk("IHDR", payload: header) + chunk("IDAT", payload: compressed) + chunk("IEND")
+        for (width, height) in [(CompanionImageProcessor.maximumInputDimension + 1, 1), (10_000, 10_001)] {
+            let input = try packedPNG(width: width, height: height)
             let info = properties(input)
             #expect(info[kCGImagePropertyPixelWidth] as? Int == width)
             #expect(info[kCGImagePropertyPixelHeight] as? Int == height)
             #expect(throws: CompanionImageProcessor.Failure.unreadable) {
                 try CompanionImageProcessor.process(input, limits: limits)
             }
+        }
+    }
+
+    private func expectCleanReencode(_ input: Data, label: String, containsSecret: Bool = true) throws {
+        if containsSecret { try #require(input.range(of: Data("SECRET".utf8)) != nil, "\(label) fixture has a private payload") }
+        let result = try CompanionImageProcessor.process(input, limits: limits)
+        #expect(result.bytes.data != input, "\(label) must be re-encoded")
+        #expect(result.bytes.data.range(of: Data("SECRET".utf8)) == nil, "\(label) private payload must be stripped")
+        #expect(properties(result.bytes.data)[kCGImagePropertyGPSDictionary] == nil, "\(label) GPS must be stripped")
+    }
+
+    @Test func pngTextXMPAndPrivateChunksAreStripped() throws {
+        let clean = try #require(encode(bitmap(width: 20, height: 10), type: .png))
+        let xmp = Data("XML:com.adobe.xmp\0\0\0\0\0<x:xmpmeta xmlns:x='adobe:ns:meta/'>SECRET</x:xmpmeta>".utf8)
+        for (name, type, payload) in [
+            ("PNG author", "tEXt", Data("Author\0SECRET".utf8)),
+            ("PNG custom text", "tEXt", Data("Custom\0SECRET".utf8)),
+            ("PNG private chunk", "vpAg", Data("SECRET".utf8)),
+            ("PNG XMP", "iTXt", xmp)
+        ] {
+            try expectCleanReencode(clean.dropLast(12) + pngChunk(type, payload: payload) + clean.suffix(12), label: name)
+        }
+    }
+
+    @Test func jpegXMPCommentsPrivateSegmentsAndEXIFThumbnailsAreStripped() throws {
+        let clean = jpegFixtureWithoutMetadata(try #require(encode(bitmap(width: 20, height: 10), type: .jpeg)))
+        let secret = Data("SECRET".utf8)
+        let xmp = Data("http://ns.adobe.com/xap/1.0/\0<x:xmpmeta xmlns:x='adobe:ns:meta/'>SECRET</x:xmpmeta>".utf8)
+        let extendedXMP = Data("http://ns.adobe.com/xmp/extension/\0".utf8) + Data(repeating: 0x41, count: 32)
+            + bigEndian(UInt32(secret.count)) + bigEndian(0) + secret
+        let embedded = clean.prefix(2) + jpegSegment(0xFE, secret) + clean.dropFirst(2)
+        // An empty IFD0 points to IFD1, whose two LONG entries describe the JPEG preview.
+        let tiffHeader = Data([0x49, 0x49, 42, 0, 8, 0, 0, 0, 0, 0, 14, 0, 0, 0, 2, 0])
+        let thumbnailOffset = Data([1, 2, 4, 0, 1, 0, 0, 0]) + littleEndian(44)
+        let thumbnailLength = Data([2, 2, 4, 0, 1, 0, 0, 0]) + littleEndian(UInt32(embedded.count))
+        let exif = Data("Exif\0\0".utf8) + tiffHeader + thumbnailOffset + thumbnailLength + littleEndian(0) + embedded
+        for (name, marker, payload): (String, UInt8, Data) in [
+            ("JPEG XMP", 0xE1, xmp), ("JPEG extended XMP", 0xE1, extendedXMP),
+            ("JPEG comment", 0xFE, secret), ("JPEG APP9", 0xE9, secret),
+            ("JPEG APP13", 0xED, secret), ("JPEG MPF APP2", 0xE2, Data("MPF\0SECRET".utf8)),
+            ("JPEG false ICC APP2", 0xE2, Data("ICC_PROFILE\0".utf8) + Data([1, 1]) + secret),
+            ("JPEG EXIF thumbnail", 0xE1, exif)
+        ] {
+            try expectCleanReencode(clean.prefix(2) + jpegSegment(marker, payload) + clean.dropFirst(2), label: name)
+        }
+    }
+
+    @Test func gifCommentsAndXMPApplicationExtensionsAreStripped() throws {
+        let clean = try #require(encode(bitmap(width: 20, height: 10), type: .gif))
+        let secretBlock = Data([6]) + Data("SECRET".utf8) + Data([0])
+        let comment = Data([0x21, 0xFE]) + secretBlock
+        let xmp = Data([0x21, 0xFF, 11]) + Data("XMP DataXMP".utf8) + secretBlock
+        for (label, metadata) in [("GIF comment", comment), ("GIF XMP", xmp)] {
+            try expectCleanReencode(clean.dropLast() + metadata + clean.suffix(1), label: label)
+        }
+    }
+
+    @Test func webpMetadataFlagsAndUnlistedChunksAreStripped() throws {
+        let clean = try webpFixture()
+        let pixelChunk = Data(clean.dropFirst(12))
+        let secret = Data("SECRET".utf8)
+        let xmp = Data("<x:xmpmeta xmlns:x='adobe:ns:meta/'>SECRET</x:xmpmeta>".utf8)
+        let extendedXMP = webpChunk("VP8X", Data([0x04] + [UInt8](repeating: 0, count: 9)))
+        let extendedEXIF = webpChunk("VP8X", Data([0x08] + [UInt8](repeating: 0, count: 9)))
+        try expectCleanReencode(webpContainer(extendedXMP + pixelChunk + webpChunk("XMP ", xmp)), label: "WebP XMP")
+        try expectCleanReencode(webpContainer(pixelChunk + webpChunk("junk", secret + Data([1]))), label: "WebP private chunk")
+        try expectCleanReencode(webpContainer(extendedEXIF + pixelChunk), label: "WebP EXIF flag", containsSecret: false)
+        try expectCleanReencode(webpContainer(extendedXMP + pixelChunk), label: "WebP XMP flag", containsSecret: false)
+    }
+
+    @Test func firstTerminatorPreventsConcatenatedJPEGAndPNGDataLeaks() throws {
+        let image = bitmap(width: 20, height: 10)
+        let jpeg = jpegFixtureWithoutMetadata(try #require(encode(image, type: .jpeg)))
+        let withGPS = try #require(encode(image, type: .jpeg, properties: cameraMetadata))
+        try #require(properties(withGPS)[kCGImagePropertyGPSDictionary] != nil)
+        try expectCleanReencode(jpeg + withGPS, label: "Second JPEG with GPS", containsSecret: false)
+        let png = try #require(encode(image, type: .png))
+        try expectCleanReencode(png + Data("SECRET".utf8) + pngChunk("IEND"), label: "PNG data after first IEND")
+    }
+
+    @Test func decodableImagesWithTrailersAreNormalized() throws {
+        let image = bitmap(width: 20, height: 10)
+        let jpeg = jpegFixtureWithoutMetadata(try #require(encode(image, type: .jpeg)))
+        let png = try #require(encode(image, type: .png))
+        let gif = try #require(encode(image, type: .gif))
+        let webp = try webpFixture()
+        for (label, input) in [
+            ("JPEG NUL trailer", jpeg + Data(count: 8)), ("JPEG Samsung SEFT trailer", jpeg + Data("SECRETSEFT".utf8)),
+            ("PNG NUL trailer", png + Data(count: 4)), ("GIF NUL trailer", gif + Data(count: 4)),
+            ("WebP NUL trailer", webp + Data(count: 4))
+        ] {
+            try expectCleanReencode(input, label: label, containsSecret: label.contains("SEFT"))
+        }
+    }
+
+    @Test func transcodesTIFFBMPAndAVIFEvenWhenTheHostAllowsTheirRawTypes() throws {
+        let image = bitmap(width: 16, height: 12)
+        let tiff = try #require(encode(image, type: .tiff, properties: cameraMetadata))
+        let bmp = try #require(encode(image, type: .bmp))
+        // A 16×12 AVIF fixture generated from a solid RGB color.
+        let avif = try #require(Data(base64Encoded: "AAAAIGZ0eXBhdmlmAAAAAGF2aWZtaWYxbWlhZk1BMUIAAADrbWV0YQAAAAAAAAAhaGRscgAAAAAAAAAAcGljdAAAAAAAAAAAAAAAAAAAAAAOcGl0bQAAAAAAAQAAAB5pbG9jAAAAAEQAAAEAAQAAAAEAAAETAAAAKQAAAChpaW5mAAAAAAABAAAAGmluZmUCAAAAAAEAAGF2MDFDb2xvcgAAAABqaXBycAAAAEtpcGNvAAAAFGlzcGUAAAAAAAAAEAAAAAwAAAAQcGl4aQAAAAADCAgIAAAADGF2MUOBAAwAAAAAE2NvbHJuY2x4AAEADQAGgAAAABdpcG1hAAAAAAAAAAEAAQQBAoMEAAAAMW1kYXQSAAoJGAz+2iAhoNCAMhoUx4eGZQIIIJ5AAAB1jwL8xJNFPcXU97Lc0A=="))
+        let acceptsRaw = CompanionAttachmentLimits(imageTypes: limits.imageTypes + ["image/tiff", "image/bmp", "image/avif"],
+                                                  maxImageBytes: limits.maxImageBytes, maxCount: limits.maxCount)
+        for (data, width, height) in [(tiff, 12, 16), (bmp, 16, 12), (avif, 16, 12)] {
+            let result = try CompanionImageProcessor.process(data, limits: acceptsRaw)
+            #expect(result.mimeType == "image/jpeg" || result.mimeType == "image/png")
+            #expect(result.bytes.data != data)
+            #expect((result.width, result.height) == (width, height))
+            #expect(properties(result.bytes.data)[kCGImagePropertyGPSDictionary] == nil)
+        }
+    }
+
+    @Test func wideAndHighMegapixelPhotosPassThroughOrDecodeWithinTheRasterBudget() throws {
+        for (width, height) in [(8064, 6048), (16_382, 3800)] {
+            let packed = try packedPNG(width: width, height: height)
+            let png = try #require(CGImageSourceCreateWithData(packed as CFData, nil))
+            let raster = try #require(CGImageSourceCreateImageAtIndex(png, 0, nil))
+            let clean = jpegFixtureWithoutMetadata(try #require(encode(raster, type: .jpeg)))
+            let exact = try CompanionImageProcessor.process(clean, limits: limits)
+            #expect(exact.bytes.data == clean)
+            #expect((exact.width, exact.height) == (width, height))
+
+            let source = clean.prefix(2) + jpegSegment(0xE9, Data("SECRET".utf8)) + clean.dropFirst(2)
+            let fit = try CompanionImageProcessor.process(source, limits: limits)
+            #expect(fit.bytes.data.count <= limits.maxImageBytes)
+            #expect(fit.bytes.data.range(of: Data("SECRET".utf8)) == nil)
+            #expect(fit.width * fit.height <= 32 * 1024 * 1024)
+            #expect(fit.width * fit.height > 32_000_000)
+            #expect(fit.width < width && fit.height < height)
+            #expect(abs(fit.height - fit.width * height / width) <= 1)
+            print("Large JPEG: \(source.count) bytes at \(width) × \(height) → \(fit.bytes.data.count) bytes at \(fit.width) × \(fit.height)")
+        }
+    }
+
+    @Test func highDepthPNGDistinguishesOpaqueFromAlmostOpaqueAlpha() throws {
+        for opacity in [UInt16.max, 65_000, 65_534] {
+            let input = try packedPNG(width: 1600, height: 1200, opacity: opacity)
+            #expect(input.count > limits.maxImageBytes)
+            #expect(properties(input)[kCGImagePropertyDepth] as? Int == 16)
+            #expect(properties(input)[kCGImagePropertyHasAlpha] as? Bool == true)
+            let result = try CompanionImageProcessor.process(input, limits: limits)
+            #expect(result.bytes.data.count <= limits.maxImageBytes)
+            if opacity == UInt16.max {
+                #expect(result.mimeType == "image/jpeg")
+                #expect((result.width, result.height) == (1600, 1200))
+            } else {
+                #expect(result.mimeType == "image/png")
+                #expect(properties(result.bytes.data)[kCGImagePropertyHasAlpha] as? Bool == true)
+            }
+            print("16-bit PNG alpha \(opacity): \(input.count) bytes at 1600 × 1200 → \(result.bytes.data.count) bytes at \(result.width) × \(result.height)")
         }
     }
 

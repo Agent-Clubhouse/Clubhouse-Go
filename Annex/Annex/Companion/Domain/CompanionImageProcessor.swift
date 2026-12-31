@@ -6,8 +6,9 @@ import UniformTypeIdentifiers
 nonisolated enum CompanionImageProcessor {
     static let maximumInputBytes = 25 * 1024 * 1024
     static let maximumInputDimension = 32_768
-    // Full-resolution fitting can require a decoded bitmap even for a small compressed source.
-    static let maximumInputPixels = 32 * 1024 * 1024
+    static let maximumInputPixels = 100_000_000
+    // The source header limit allows large photos. Re-encoding asks ImageIO for a smaller raster.
+    private static let maximumDecodePixels = 32 * 1024 * 1024
 
     enum Failure: Error, LocalizedError, Equatable {
         case unreadable, sourceTooLarge, tooLarge, unsupported
@@ -27,6 +28,9 @@ nonisolated enum CompanionImageProcessor {
         case gif = "image/gif"
         case webp = "image/webp"
         case heif = "image/heif"
+        case tiff = "image/tiff"
+        case bmp = "image/bmp"
+        case avif = "image/avif"
 
         func matches(_ type: String) -> Bool {
             switch self {
@@ -35,32 +39,40 @@ nonisolated enum CompanionImageProcessor {
             case .gif: type == UTType.gif.identifier
             case .webp: type == UTType.webP.identifier
             case .heif: [UTType.heic.identifier, UTType.heif.identifier, "public.heics", "public.heifs"].contains(type)
+            case .tiff: type == UTType.tiff.identifier
+            case .bmp: type == UTType.bmp.identifier
+            case .avif: type == "public.avif" || type == "public.avifs"
             }
         }
 
-        // ImageIO may decode a partial raster and report success even if the container ends early.
-        func hasCompleteFraming(_ data: Data) -> Bool {
-            switch self {
-            case .png: data.suffix(12).elementsEqual([0, 0, 0, 0, 0x49, 0x45, 0x4E, 0x44, 0xAE, 0x42, 0x60, 0x82])
-            case .jpeg: data.suffix(2).elementsEqual([0xFF, 0xD9])
-            case .gif: data.last == 0x3B
-            case .webp:
-                data.withUnsafeBytes { bytes in
-                    let riffSize = UInt32(littleEndian: bytes.loadUnaligned(fromByteOffset: 4, as: UInt32.self))
-                    return Int(riffSize) == bytes.count - 8
+        func framing(_ data: Data) -> Framing? {
+            data.withUnsafeBytes { (bytes: UnsafeRawBufferPointer) in
+                var walker = ContainerWalker(bytes: bytes)
+                let end: Int?
+                switch self {
+                case .png: end = walker.pngEnd()
+                case .jpeg: end = walker.jpegEnd()
+                case .gif: end = walker.gifEnd()
+                case .webp: end = walker.webpEnd()
+                case .heif, .tiff, .bmp, .avif:
+                    return Framing(end: bytes.count, allowsPassthrough: false)
                 }
-            case .heif: true
+                guard let end else { return nil }
+                return Framing(end: end, allowsPassthrough: walker.allowsPassthrough && end == bytes.count)
             }
         }
 
         private static let heifBrands = Set(["heic", "heix", "hevc", "hevx", "heim", "heis", "hevm", "hevs", "mif1", "msf1"]
-            .map { $0.utf8.reduce(UInt32(0)) { ($0 << 8) | UInt32($1) } })
+            .map(ContainerWalker.word))
+        private static let avifBrands = Set(["avif", "avis"].map(ContainerWalker.word))
 
         static func sniff(_ data: Data) -> Self? {
             if data.starts(with: [0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A]) { return .png }
             if data.starts(with: [0xFF, 0xD8, 0xFF]) { return .jpeg }
             if data.starts(with: "GIF87a".utf8) || data.starts(with: "GIF89a".utf8) { return .gif }
             if data.starts(with: "RIFF".utf8), data.dropFirst(8).starts(with: "WEBP".utf8) { return .webp }
+            if data.starts(with: [0x49, 0x49, 0x2A, 0]) || data.starts(with: [0x4D, 0x4D, 0, 0x2A]) { return .tiff }
+            if data.starts(with: "BM".utf8) { return .bmp }
             guard data.count >= 16, data.dropFirst(4).starts(with: "ftyp".utf8) else { return nil }
             return data.withUnsafeBytes { bytes in
                 let size = UInt32(bigEndian: bytes.loadUnaligned(as: UInt32.self))
@@ -73,14 +85,222 @@ nonisolated enum CompanionImageProcessor {
                 }
                 guard boxSize >= headerSize + 8, boxSize <= bytes.count, boxSize.isMultiple(of: 4) else { return nil }
 
-                func isHEIFBrand(at offset: Int) -> Bool {
-                    heifBrands.contains(UInt32(bigEndian: bytes.loadUnaligned(fromByteOffset: offset, as: UInt32.self)))
+                // AVIF can use a generic HEIF compatible brand. Give the codec-specific brand priority.
+                let walker = ContainerWalker(bytes: bytes)
+                let major = walker.word(at: headerSize)
+                let compatibleOffsets = stride(from: headerSize + 8, to: Int(boxSize), by: 4)
+                if avifBrands.contains(major) || compatibleOffsets.contains(where: { avifBrands.contains(walker.word(at: $0)) }) {
+                    return .avif
                 }
-
-                // The major brand precedes the minor version and the list of compatible brands.
-                if isHEIFBrand(at: headerSize) { return .heif }
-                return stride(from: headerSize + 8, to: Int(boxSize), by: 4).contains(where: isHEIFBrand) ? .heif : nil
+                return heifBrands.contains(major) || compatibleOffsets.contains(where: { heifBrands.contains(walker.word(at: $0)) })
+                    ? .heif : nil
             }
+        }
+    }
+
+    private struct Framing {
+        let end: Int
+        let allowsPassthrough: Bool
+    }
+
+    /// Validate framing independently of ImageIO's metadata projection. Decode only the first image container.
+    private struct ContainerWalker {
+        let bytes: UnsafeRawBufferPointer
+        var allowsPassthrough = true
+
+        func matches(_ value: String, at offset: Int) -> Bool {
+            let end = offset + value.utf8.count
+            return end <= bytes.count && bytes[offset..<end].elementsEqual(value.utf8)
+        }
+
+        func word(at offset: Int) -> UInt32 {
+            UInt32(bigEndian: bytes.loadUnaligned(fromByteOffset: offset, as: UInt32.self))
+        }
+
+        static func word(_ value: String) -> UInt32 {
+            value.utf8.reduce(0) { ($0 << 8) | UInt32($1) }
+        }
+
+        private static let pngChunks = Set([
+            "IHDR", "PLTE", "IDAT", "IEND", "tRNS", "cHRM", "gAMA", "iCCP", "sBIT", "sRGB",
+            "bKGD", "hIST", "pHYs", "sPLT", "cICP", "mDCv", "cLLI"
+        ].map(word))
+
+        mutating func pngEnd() -> Int? {
+            var offset = 8
+            var hasPixels = false
+            while bytes.count - offset >= 12 {
+                let payload = Int(word(at: offset))
+                guard payload <= bytes.count - offset - 12 else { return nil }
+                let type = word(at: offset + 4)
+                if offset == 8 {
+                    guard type == Self.word("IHDR"), payload == 13 else { return nil }
+                }
+                if type == Self.word("IDAT") { hasPixels = true }
+                if !Self.pngChunks.contains(type) { allowsPassthrough = false }
+                offset += 12 + payload
+                if type == Self.word("IEND") {
+                    return hasPixels && payload == 0 && word(at: offset - 4) == 0xAE426082 ? offset : nil
+                }
+            }
+            return nil
+        }
+
+        mutating func jpegEnd() -> Int? {
+            var offset = 2
+            var inScan = false
+            var sawScan = false
+            var iccSegments = 0
+            var nextICCSegment = 1
+            var expectedICCBytes = 0
+            var iccBytes = 0
+            while offset < bytes.count {
+                if inScan {
+                    while offset < bytes.count && bytes[offset] != 0xFF { offset += 1 }
+                }
+                guard offset < bytes.count, bytes[offset] == 0xFF else { return nil }
+                repeat { offset += 1 } while offset < bytes.count && bytes[offset] == 0xFF
+                guard offset < bytes.count else { return nil }
+                let marker = bytes[offset]
+                offset += 1
+                // Byte stuffing and standalone restart markers are part of entropy-coded scan data.
+                if inScan && (marker == 0 || (0xD0...0xD7).contains(marker)) { continue }
+                if marker == 0xD9 {
+                    if iccSegments > 0 && (nextICCSegment != iccSegments + 1 || iccBytes != expectedICCBytes) {
+                        allowsPassthrough = false
+                    }
+                    return sawScan ? offset : nil
+                }
+                inScan = false
+                guard marker != 0, !(0xD0...0xD8).contains(marker) else { return nil }
+                if marker == 0x01 { allowsPassthrough = false; continue } // Standalone TEM marker.
+                guard bytes.count - offset >= 2 else { return nil }
+                let length = Int(bytes[offset]) << 8 | Int(bytes[offset + 1])
+                guard length >= 2, length <= bytes.count - offset else { return nil }
+                let payload = offset + 2
+                switch marker {
+                case 0xE0: // JFIF without an embedded thumbnail.
+                    if length != 16 || !matches("JFIF\0", at: payload) || bytes[payload + 12] != 0 || bytes[payload + 13] != 0 {
+                        allowsPassthrough = false
+                    }
+                case 0xE2:
+                    if length >= 16, matches("ICC_PROFILE\0", at: payload),
+                       bytes[payload + 12] == nextICCSegment, nextICCSegment <= bytes[payload + 13] {
+                        let segmentCount = Int(bytes[payload + 13])
+                        if nextICCSegment == 1, length >= 16 + 128, matches("acsp", at: payload + 14 + 36) {
+                            iccSegments = segmentCount
+                            expectedICCBytes = Int(word(at: payload + 14))
+                        }
+                        if segmentCount != iccSegments { allowsPassthrough = false }
+                        nextICCSegment += 1
+                        iccBytes += length - 16
+                    } else {
+                        allowsPassthrough = false
+                    }
+                case 0xEE:
+                    if length != 14 || !matches("Adobe", at: payload) { allowsPassthrough = false }
+                case 0xC0...0xC3, 0xC4, 0xC5...0xC7, 0xC9...0xCB, 0xCD...0xCF, 0xDB, 0xDD:
+                    break // SOF, DHT, DQT and DRI.
+                case 0xDA:
+                    inScan = true
+                    sawScan = true
+                default:
+                    allowsPassthrough = false
+                }
+                offset += length
+            }
+            return nil
+        }
+
+        private func gifSubBlocksEnd(at start: Int) -> Int? {
+            var offset = start
+            while offset < bytes.count {
+                let length = Int(bytes[offset])
+                offset += 1
+                if length == 0 { return offset }
+                guard length <= bytes.count - offset else { return nil }
+                offset += length
+            }
+            return nil
+        }
+
+        private func gifColorTableSize(_ flags: UInt8) -> Int {
+            flags & 0x80 == 0 ? 0 : 3 << (Int(flags & 7) + 1)
+        }
+
+        mutating func gifEnd() -> Int? {
+            guard bytes.count >= 13 else { return nil }
+            var offset = 13 + gifColorTableSize(bytes[10])
+            var hasPixels = false
+            while offset < bytes.count {
+                let block = bytes[offset]
+                offset += 1
+                switch block {
+                case 0x3B:
+                    return hasPixels ? offset : nil
+                case 0x2C:
+                    guard bytes.count - offset >= 9 else { return nil }
+                    offset += 9 + gifColorTableSize(bytes[offset + 8])
+                    guard offset < bytes.count, let end = gifSubBlocksEnd(at: offset + 1) else { return nil }
+                    offset = end
+                    hasPixels = true
+                case 0x21:
+                    guard bytes.count - offset >= 2 else { return nil }
+                    let label = bytes[offset]
+                    let start = offset + 1
+                    guard let end = gifSubBlocksEnd(at: start) else { return nil }
+                    switch label {
+                    case 0xF9:
+                        if end - start != 6 || bytes[start] != 4 { allowsPassthrough = false }
+                    case 0xFF:
+                        if end - start != 17 || bytes[start] != 11
+                            || !(matches("NETSCAPE2.0", at: start + 1) || matches("ANIMEXTS1.0", at: start + 1))
+                            || bytes[start + 12] != 3 || bytes[start + 13] != 1 { allowsPassthrough = false }
+                    default:
+                        allowsPassthrough = false
+                    }
+                    offset = end
+                default:
+                    return nil
+                }
+            }
+            return nil
+        }
+
+        private mutating func walkWebPChunks(from start: Int, to end: Int, inFrame: Bool = false) -> Bool {
+            var offset = start
+            while offset < end {
+                guard end - offset >= 8 else { return false }
+                let size = Int(UInt32(littleEndian: bytes.loadUnaligned(fromByteOffset: offset + 4, as: UInt32.self)))
+                let payload = offset + 8
+                let paddedSize = size + (size & 1)
+                guard paddedSize <= end - payload else { return false }
+                if paddedSize != size && bytes[payload + size] != 0 { allowsPassthrough = false }
+                switch word(at: offset) {
+                case Self.word("VP8 "), Self.word("VP8L"), Self.word("ALPH"):
+                    break
+                case Self.word("VP8X") where !inFrame:
+                    if size != 10 || bytes[payload] & 0xCD != 0 || bytes[payload + 1] != 0
+                        || bytes[payload + 2] != 0 || bytes[payload + 3] != 0 { allowsPassthrough = false }
+                case Self.word("ANIM") where !inFrame:
+                    if size != 6 { allowsPassthrough = false }
+                case Self.word("ICCP") where !inFrame:
+                    break
+                case Self.word("ANMF") where !inFrame:
+                    guard size >= 16, walkWebPChunks(from: payload + 16, to: payload + size, inFrame: true) else { return false }
+                default:
+                    allowsPassthrough = false
+                }
+                offset = payload + paddedSize
+            }
+            return true
+        }
+
+        mutating func webpEnd() -> Int? {
+            let size = Int(UInt32(littleEndian: bytes.loadUnaligned(fromByteOffset: 4, as: UInt32.self)))
+            guard size >= 4, size <= bytes.count - 8, size.isMultiple(of: 2),
+                  walkWebPChunks(from: 12, to: size + 8) else { return nil }
+            return size + 8
         }
     }
 
@@ -98,29 +318,28 @@ nonisolated enum CompanionImageProcessor {
 
     static func process(_ data: Data, limits: CompanionAttachmentLimits) throws -> CompanionImageAttachment {
         guard data.count <= maximumInputBytes else { throw Failure.sourceTooLarge }
-        guard let container = Container.sniff(data), container.hasCompleteFraming(data),
-              let source = CGImageSourceCreateWithData(data as CFData, [kCGImageSourceShouldCache: false] as CFDictionary),
+        guard let container = Container.sniff(data), let framing = container.framing(data) else { throw Failure.unreadable }
+        let imageData = framing.end == data.count ? data : data.prefix(framing.end)
+        guard let source = CGImageSourceCreateWithData(imageData as CFData, [kCGImageSourceShouldCache: false] as CFDictionary),
               let detectedType = CGImageSourceGetType(source) as String?, container.matches(detectedType),
               CGImageSourceGetStatus(source) == .statusComplete,
               CGImageSourceGetCount(source) > 0,
               let properties = checkedProperties(source, at: 0) else { throw Failure.unreadable }
 
-        let mayPassThrough = container != .heif && data.count <= limits.maxImageBytes
+        let mayPassThrough = framing.allowsPassthrough && data.count <= limits.maxImageBytes
             && limits.imageTypes.contains(container.rawValue)
-        var clean = !requiresCleanup(properties)
-        if mayPassThrough {
-            // A retained animation keeps every frame, so check later frames' headers too.
-            let frameCount = CGImageSourceGetCount(source)
-            for index in 1..<frameCount {
-                guard let frame = checkedProperties(source, at: index) else { throw Failure.unreadable }
-                if requiresCleanup(frame) { clean = false }
-            }
-        }
-
         let width = properties[kCGImagePropertyPixelWidth] as? Int ?? 0
         let height = properties[kCGImagePropertyPixelHeight] as? Int ?? 0
         let longEdge = max(width, height)
-        if mayPassThrough, clean {
+        var upright = isUpright(properties)
+        if mayPassThrough, upright {
+            // A retained animation keeps every frame, so check later frames' headers too.
+            for index in 1..<CGImageSourceGetCount(source) {
+                guard let frame = checkedProperties(source, at: index) else { throw Failure.unreadable }
+                if !isUpright(frame) { upright = false }
+            }
+        }
+        if mayPassThrough, upright {
             try autoreleasepool {
                 // ImageIO can read dimensions from incomplete pixel data. Verify the first frame decodes.
                 guard thumbnail(source, maxPixelSize: min(64, longEdge)) != nil,
@@ -133,10 +352,11 @@ nonisolated enum CompanionImageProcessor {
         let allowsJPEG = limits.imageTypes.contains(Container.jpeg.rawValue)
         guard allowsPNG || allowsJPEG else { throw Failure.unsupported }
 
+        let decodeLength = boundedDecodeLength(width: width, height: height)
         let fullQuality = [0.92, 0.86, 0.80]
         let resizeQuality = [0.85, 0.78, 0.70]
         let full: (format: Container, attachment: CompanionImageAttachment?) = try autoreleasepool {
-            guard let image = thumbnail(source, maxPixelSize: longEdge),
+            guard let image = thumbnail(source, maxPixelSize: decodeLength),
                   CGImageSourceGetStatusAtIndex(source, 0) == .statusComplete else { throw Failure.unreadable }
             let transparent = allowsPNG && hasTransparency(image)
             let preferPNG = allowsPNG && (transparent || !allowsJPEG || (container == .png && data.count <= limits.maxImageBytes))
@@ -151,12 +371,12 @@ nonisolated enum CompanionImageProcessor {
         }
         if let result = full.attachment { return result }
 
-        if let result = try largestFit(source, fullLength: longEdge, as: full.format,
+        if let result = try largestFit(source, fullLength: decodeLength, as: full.format,
                                        qualities: resizeQuality, byteLimit: limits.maxImageBytes) {
             return result
         }
         if full.format == .png, allowsJPEG,
-           let result = try largestFit(source, fullLength: longEdge, as: .jpeg,
+           let result = try largestFit(source, fullLength: decodeLength, as: .jpeg,
                                        qualities: resizeQuality, byteLimit: limits.maxImageBytes) {
             return result
         }
@@ -173,28 +393,21 @@ nonisolated enum CompanionImageProcessor {
         return properties
     }
 
-    private static let technicalEXIF = Set([
-        kCGImagePropertyExifColorSpace, kCGImagePropertyExifPixelXDimension, kCGImagePropertyExifPixelYDimension,
-        kCGImagePropertyExifVersion, kCGImagePropertyExifFlashPixVersion, kCGImagePropertyExifComponentsConfiguration
-    ].map { $0 as String })
-    private static let technicalTIFF = Set([
-        kCGImagePropertyTIFFOrientation, kCGImagePropertyTIFFXResolution, kCGImagePropertyTIFFYResolution,
-        kCGImagePropertyTIFFResolutionUnit
-    ].map { $0 as String })
+    private static func isUpright(_ properties: [CFString: Any]) -> Bool {
+        guard let orientation = properties[kCGImagePropertyOrientation] else { return true }
+        return orientation as? Int == 1
+    }
 
-    private static func requiresCleanup(_ properties: [CFString: Any]) -> Bool {
-        if let orientation = properties[kCGImagePropertyOrientation], orientation as? Int != 1 { return true }
-        if properties[kCGImagePropertyGPSDictionary] != nil || properties[kCGImagePropertyExifAuxDictionary] != nil
-            || properties[kCGImagePropertyIPTCDictionary] != nil || properties[kCGImageProperty8BIMDictionary] != nil
-            || properties.keys.contains(where: { ($0 as String).hasPrefix("{Maker") }) { return true }
-        // ImageIO emits technical EXIF fields for clean PNG and JPEG, and TIFF for an explicit upright orientation.
-        if let exif = properties[kCGImagePropertyExifDictionary] as? [CFString: Any],
-           !technicalEXIF.isSuperset(of: exif.keys.map { $0 as String }) { return true }
-        if let tiff = properties[kCGImagePropertyTIFFDictionary] as? [CFString: Any] {
-            if let orientation = tiff[kCGImagePropertyTIFFOrientation], orientation as? Int != 1 { return true }
-            if !technicalTIFF.isSuperset(of: tiff.keys.map { $0 as String }) { return true }
+    private static func boundedDecodeLength(width: Int, height: Int) -> Int {
+        let longEdge = max(width, height)
+        let shortEdge = min(width, height)
+        guard width > maximumDecodePixels / height else { return longEdge }
+        var length = Int(sqrt(Double(maximumDecodePixels) * Double(longEdge) / Double(shortEdge)))
+        // Round the short edge up to account for ImageIO's integer thumbnail dimensions.
+        while length * ((length * shortEdge + longEdge - 1) / longEdge) > maximumDecodePixels {
+            length -= 1
         }
-        return false
+        return length
     }
 
     private static func hasTransparency(_ image: CGImage) -> Bool {
@@ -204,9 +417,9 @@ nonisolated enum CompanionImageProcessor {
         }
 
         // Check every pixel so a tiny transparent detail can't disappear in a downsampled alpha test.
-        // Use an 8-bit alpha-only raster, and conservatively keep alpha if it can't be checked exactly.
-        guard image.bitsPerComponent <= 8,
-              let mask = CGContext(data: nil, width: image.width, height: image.height, bitsPerComponent: 8,
+        // Use an 8-bit alpha-only raster for ordinary screenshots.
+        if image.bitsPerComponent > 8 { return hasHighDepthTransparency(image) }
+        guard let mask = CGContext(data: nil, width: image.width, height: image.height, bitsPerComponent: 8,
                                    bytesPerRow: 0, space: nil, bitmapInfo: CGBitmapInfo(rawValue: CGImageAlphaInfo.alphaOnly.rawValue)),
               let data = mask.data else { return true }
         mask.setBlendMode(.copy)
@@ -214,6 +427,28 @@ nonisolated enum CompanionImageProcessor {
         for row in 0..<image.height {
             let pixels = UnsafeRawBufferPointer(start: data + row * mask.bytesPerRow, count: image.width)
             if pixels.contains(where: { $0 != 255 }) { return true }
+        }
+        return false
+    }
+
+    private static func hasHighDepthTransparency(_ image: CGImage) -> Bool {
+        // A 16-bit alpha value near full opacity can round up to 255. Inspect in 16-bit tiles.
+        let tileHeight = min(16, image.height)
+        let bitmapInfo = CGBitmapInfo.byteOrder16Little.rawValue | CGImageAlphaInfo.premultipliedLast.rawValue
+        guard image.bitsPerComponent <= 16,
+              let space = CGColorSpace(name: CGColorSpace.sRGB),
+              let tile = CGContext(data: nil, width: image.width, height: tileHeight, bitsPerComponent: 16,
+                                   bytesPerRow: 0, space: space, bitmapInfo: bitmapInfo),
+              let pixels = tile.data else { return true }
+        tile.setBlendMode(.copy)
+        for top in stride(from: 0, to: image.height, by: tileHeight) {
+            let height = min(tileHeight, image.height - top)
+            guard let strip = image.cropping(to: CGRect(x: 0, y: top, width: image.width, height: height)) else { return true }
+            tile.draw(strip, in: CGRect(x: 0, y: tileHeight - height, width: image.width, height: height))
+            for row in 0..<height {
+                let samples = (pixels + row * tile.bytesPerRow).assumingMemoryBound(to: UInt16.self)
+                for column in 0..<image.width where samples[4 * column + 3] != UInt16.max { return true }
+            }
         }
         return false
     }
