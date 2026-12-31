@@ -286,13 +286,6 @@ enum CompanionActivityPart: Identifiable, Sendable, Equatable {
         case .empty(let message): "message:\(message.id)"
         }
     }
-    var subagentID: String? {
-        switch self {
-        case .tool(let tool): tool.subagentID
-        case .routed(let message, _), .empty(let message): message.subagentID
-        }
-    }
-
     /// Preserves raw UTF-8 file-target distinctions across activity parts (#1229).
     func hasRawEqualFileInputs(to other: Self) -> Bool {
         switch (self, other) {
@@ -312,13 +305,6 @@ enum CompanionActivityPart: Identifiable, Sendable, Equatable {
         }
     }
     var isRunning: Bool { if case .tool(let tool) = self { tool.state == .running } else { false } }
-    var attachmentCount: Int {
-        switch self {
-        case .tool(let tool): tool.images.count
-        case .empty: 0
-        case .routed(let message, let index): index == 0 ? message.images.count : 0
-        }
-    }
     struct Avatar: Identifiable, Equatable {
         let id: String
         let identity: CompanionSenderIdentity
@@ -334,14 +320,25 @@ enum CompanionActivityPart: Identifiable, Sendable, Equatable {
         }
     }
     static func summary(_ parts: [Self]) -> String {
-        let tools = parts.filter { if case .tool = $0 { true } else { false } }.count
-        let messages = parts.filter { if case .routed = $0 { true } else { false } }.count
-        let images = parts.reduce(0) { $0 + $1.attachmentCount }
+        var tools = 0, messages = 0, images = 0
+        var running = false
+        for part in parts {
+            switch part {
+            case .tool(let tool):
+                tools += 1
+                images += tool.images.count
+                if tool.state == .running { running = true }
+            case .routed(let message, let index):
+                messages += 1
+                if index == 0 { images += message.images.count }
+            case .empty: break
+            }
+        }
         var labels: [String] = []
         if tools > 0 { labels.append("\(tools) tool \(tools == 1 ? "call" : "calls")") }
         if messages > 0 { labels.append("\(messages) \(messages == 1 ? "message" : "messages")") }
         if images > 0 { labels.append("\(images) \(images == 1 ? "attachment" : "attachments")") }
-        if parts.contains(where: \.isRunning) { labels.append("Running…") }
+        if running { labels.append("Running…") }
         return labels.joined(separator: " · ")
     }
 }
@@ -386,36 +383,30 @@ enum CompanionTimelineFolding {
     /// Routine tools fold together; routed messages remain readable in chronological order.
     static func rows(for items: [CompanionTimelineItem], collapseDesktopQuestions: Bool = false) -> [CompanionTimelineRow] {
         let desktopQuestions = collapseDesktopQuestions ? CompanionDesktopQuestions(items: items) : nil
-        let waitingToolIDs = Set(items.compactMap { item -> String? in
-            guard case .approval(let approval) = item,
-                  [.pending, .submitting, .uncertain].contains(approval.resolution) else { return nil }
-            return approval.toolCallID
-        })
+        // Match by ID, including repeated requests, without searching the group for each question.
+        let desktopIDs = desktopQuestions.map { Set($0.questions.lazy.map(\.id)) }
+        var waitingToolIDs: Set<String> = []
+        for case .approval(let approval) in items {
+            if let id = approval.toolCallID, [.pending, .submitting, .uncertain].contains(approval.resolution) {
+                waitingToolIDs.insert(id)
+            }
+        }
         var rows: [CompanionTimelineRow] = []
         var run: [CompanionActivityPart] = []
+        // Empty replies only join a run if another routine tool from the same helper follows.
         var carried: [CompanionMessage] = []
         var runSubagentID: String?
         func flush() {
-            if !run.isEmpty { rows.append(.activity(run)); run = [] }
-            rows += carried.map { .item(.message($0)) }
-            carried = []
+            guard !run.isEmpty else { return }
+            rows.append(.activity(run))
+            run = []
             runSubagentID = nil
-        }
-        func begin(subagentID: String?) {
-            if !run.isEmpty && runSubagentID != subagentID { flush() }
-            if run.isEmpty { runSubagentID = subagentID }
-        }
-        func append(_ part: CompanionActivityPart) {
-            if run.isEmpty { runSubagentID = part.subagentID }
-            if !carried.isEmpty {
-                run += carried.map { .empty($0) }
-                carried = []
-            }
-            run.append(part)
+            for message in carried { rows.append(.item(.message(message))) }
+            carried = []
         }
         for item in items {
             switch item {
-            case .question(let question) where desktopQuestions?.contains(entryID: item.id) == true:
+            case .question(let question) where desktopIDs?.contains(question.id) == true:
                 flush()
                 if let desktopQuestions, question.id == desktopQuestions.questions.first?.id {
                     rows.append(.desktopQuestions(desktopQuestions))
@@ -425,15 +416,22 @@ enum CompanionTimelineFolding {
                 tool.awaitsApproval = true
                 rows.append(.item(.tool(tool)))
             case .tool(let tool) where !tool.requiresAttention && tool.images.isEmpty:
-                begin(subagentID: tool.subagentID)
-                append(.tool(tool))
-            case .message(let message) where message.role == .assistant && message.text.isEmpty && !message.isStreaming && !run.isEmpty:
-                begin(subagentID: message.subagentID)
-                if run.isEmpty { rows.append(.item(item)) } else { carried.append(message) }
+                if runSubagentID != tool.subagentID {
+                    flush()
+                    runSubagentID = tool.subagentID
+                }
+                if !carried.isEmpty {
+                    for message in carried { run.append(.empty(message)) }
+                    carried = []
+                }
+                run.append(.tool(tool))
+            case .message(let message) where message.role == .assistant && message.text.isEmpty && !message.isStreaming
+                && !run.isEmpty && runSubagentID == message.subagentID:
+                carried.append(message)
             case .message(let message) where message.role == .user && message.delivery == .confirmed && (message.queueState == nil || message.queueState == .delivered || message.queueState == .removed):
                 flush()
                 if case .others(let parts) = message.display {
-                    rows += parts.indices.map { .routed(message, $0) }
+                    for index in parts.indices { rows.append(.routed(message, index)) }
                 } else { rows.append(.item(item)) }
             default: flush(); rows.append(.item(item))
             }

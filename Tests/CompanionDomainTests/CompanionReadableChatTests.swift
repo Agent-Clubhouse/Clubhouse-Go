@@ -89,6 +89,32 @@ import Testing
         let live = CompanionTimelineItem.message(.init(id: "live", role: .assistant, text: "", isStreaming: true))
         #expect(CompanionTimelineFolding.rows(for: [tool("a"), live, tool("b")]).count == 3)
     }
+    @Test func emptyRepliesStayWithTheirHelperOrReturnToTheTimelineInOrder() {
+        let a = CompanionTool(id: "a", name: "Run", summary: "", state: .completed, subagentID: "one")
+        let b = CompanionTool(id: "b", name: "Run", summary: "", state: .completed, subagentID: "two")
+        let c = CompanionTool(id: "c", name: "Run", summary: "", state: .completed, subagentID: "two")
+        func blank(_ id: String, _ helper: String) -> CompanionMessage {
+            .init(id: id, role: .assistant, text: "", subagentID: helper)
+        }
+        let first = blank("1", "one"), second = blank("2", "one"), third = blank("3", "two")
+        let fourth = blank("4", "two"), fifth = blank("5", "two")
+        let rows = CompanionTimelineFolding.rows(for: [
+            .tool(a), .message(first), .message(second), .message(third), .tool(b), .message(fourth), .message(fifth), .tool(c)
+        ])
+        #expect(rows == [
+            .activity([.tool(a)]), .item(.message(first)), .item(.message(second)), .item(.message(third)),
+            .activity([.tool(b), .empty(fourth), .empty(fifth), .tool(c)])
+        ])
+    }
+
+    @Test func activitySummaryCountsEachRoutedImageOnlyOnItsFirstPart() {
+        let message = CompanionMessage(id: "m", role: .user, text: "", source: "mcp", routed: [short, short], images: [.init(id: "image")])
+        let running = CompanionTool(id: "t", name: "Run", summary: "", state: .running, images: [.image("output.png")])
+        let parts: [CompanionActivityPart] = [.routed(message, 0), .empty(.init(id: "e", role: .assistant, text: "")), .routed(message, 1), .tool(running)]
+        #expect(CompanionActivityPart.summary(parts) == "1 tool call · 2 messages · 2 attachments · Running…")
+        #expect(CompanionActivityPart.summary([.routed(message, 1)]) == "1 message")
+    }
+
     @Test func changingSubagentIdentityBreaksToolGroups() {
         let tools = [nil, "a", "a", "b", nil].enumerated().map { index, subagentID in
             CompanionTimelineItem.tool(.init(id: "\(index)", name: "Read", summary: "", state: .completed, subagentID: subagentID))
