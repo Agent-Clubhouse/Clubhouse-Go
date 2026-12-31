@@ -781,14 +781,17 @@ import ClubhouseTransport
     func content(_ reference: CompanionContentReference, target: CompanionTarget, maximumBytes: Int) async throws -> CompanionContent {
         try await contentRead(reference, target: target, maximumBytes: maximumBytes)
     }
-    private func contentRead(_ reference: CompanionContentReference, target: CompanionTarget, maximumBytes: Int?) async throws -> CompanionContent {
+    func htmlSiblingContent(_ reference: CompanionContentReference, target: CompanionTarget) async throws -> CompanionContent {
+        try await contentRead(reference, target: target, maximumBytes: nil, htmlSibling: true)
+    }
+    private func contentRead(_ reference: CompanionContentReference, target: CompanionTarget, maximumBytes: Int?, htmlSibling: Bool = false) async throws -> CompanionContent {
         return try await AnnexTelemetry.shared.measure(.media) {
             let hostName = hosts[target.hostID]?.name ?? "your computer"
             guard hosts[target.hostID]?.richContentAvailable == true else {
                 throw CompanionServiceError.unavailable(CompanionContentReference.richContentUnavailableMessage(
                     hostName: hostName, enabled: hosts[target.hostID]?.richContentAvailable))
             }
-            do { return try await fetchContent(reference, target: target, maximumBytes: maximumBytes) }
+            do { return try await fetchContent(reference, target: target, maximumBytes: maximumBytes, htmlSibling: htmlSibling) }
             catch let error as CompanionContentError { throw error }
             // A link's own answers (missing, not shared, or a route refusal) are already worded.
             catch let error as CompanionLinkError { throw error }
@@ -839,7 +842,7 @@ import ClubhouseTransport
         }
     }
 
-    private func fetchContent(_ reference: CompanionContentReference, target: CompanionTarget, maximumBytes: Int?) async throws -> CompanionContent {
+    private func fetchContent(_ reference: CompanionContentReference, target: CompanionTarget, maximumBytes: Int?, htmlSibling: Bool) async throws -> CompanionContent {
         let route: AnnexReadRoute
         switch reference {
         case .image(let ref):
@@ -859,7 +862,10 @@ import ClubhouseTransport
             else { value = try await transport(for: target.hostID).read(route) }
             guard let kind = value["kind"]?.string,
                   let name = value["name"]?.string else { throw AnnexTransportError.malformedResponse }
-            guard (value["text"]?.string?.utf8.count ?? 0) <= CompanionContent.maximumTextPreviewBytes else { throw AnnexTransportError.responseTooLarge }
+            let fileType = CompanionHTMLSiblingAsset.FileType(name)
+            let textLimit = htmlSibling && fileType == .script && (kind == "text" || kind == "script")
+                ? CompanionContent.maximumPreviewBytes : CompanionContent.maximumTextPreviewBytes
+            guard (value["text"]?.string?.utf8.count ?? 0) <= textLimit else { throw AnnexTransportError.responseTooLarge }
             let encoded = value["base64"]?.string
             guard (encoded?.utf8.count ?? 0) <= 12 * 1024 * 1024 else { throw AnnexTransportError.responseTooLarge }
             let bytes = encoded.flatMap { Data(base64Encoded: $0) }
@@ -872,14 +878,31 @@ import ClubhouseTransport
                 return .init(kind: "zip", name: name, mimeType: "application/zip", size: value["size"]?.integer.flatMap { $0 >= 0 ? Int(exactly: $0) : nil },
                              truncated: listing.truncated, zipListing: listing)
             }
-            // Future kinds stay named file chips, never active content selected by their MIME or payload.
-            // Known `other` retains its existing semantics; malformed envelopes and caps still reject above.
-            guard ["image", "text", "video", "audio", "pdf", "other"].contains(kind) else {
-                return .init(kind: "other", name: name, size: value["size"]?.integer.flatMap { $0 >= 0 ? Int(exactly: $0) : nil }, tooLarge: value["tooLarge"].boolValue)
+            let declaredMIME = value["mimeType"]?.string
+            let size = value["size"]?.integer.flatMap { $0 >= 0 ? Int(exactly: $0) : nil }
+            let tooLarge = value["tooLarge"].boolValue
+            let truncated = value["truncated"].boolValue
+            let mimeType: String?
+            switch kind {
+            case "image", "text", "video", "audio", "pdf":
+                mimeType = declaredMIME
+            case "script" where fileType == .script:
+                mimeType = CompanionHTMLSiblingAsset.scriptMIMEType
+            case "font", "other":
+                // Desktop reports signature-verified fonts under its existing "other" kind.
+                let expectedMIME = CompanionHTMLSiblingAsset.fontMIMEType(for: name)
+                let fontTooLarge = expectedMIME != nil && max(size ?? 0, bytes?.count ?? 0) > CompanionHTMLSiblingLimits.fontBytes
+                guard let declaredMIME, declaredMIME == expectedMIME, let bytes, !bytes.isEmpty, !fontTooLarge else {
+                    return .init(kind: kind, name: name, size: size, truncated: truncated, tooLarge: tooLarge || fontTooLarge)
+                }
+                return .init(kind: kind, name: name, mimeType: declaredMIME, size: size, bytes: bytes,
+                             truncated: truncated, tooLarge: tooLarge)
+            default:
+                // Unknown kinds carry metadata only.
+                return .init(kind: "other", name: name, size: size, tooLarge: tooLarge)
             }
-            return .init(kind: kind, name: name, mimeType: value["mimeType"]?.string,
-                         size: value["size"]?.integer.flatMap { $0 >= 0 ? Int(exactly: $0) : nil }, bytes: bytes,
-                         text: value["text"]?.string, truncated: value["truncated"].boolValue, tooLarge: value["tooLarge"].boolValue)
+            return .init(kind: kind, name: name, mimeType: mimeType, size: size, bytes: bytes,
+                         text: value["text"]?.string, truncated: truncated, tooLarge: tooLarge)
     }
 
     /// A preview refusal does not establish that mobile control or pairing is missing.

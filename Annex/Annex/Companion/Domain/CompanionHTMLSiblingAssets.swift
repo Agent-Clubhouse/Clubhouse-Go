@@ -1,12 +1,12 @@
 import Foundation
 
-/// Lets a foreground HTML preview read passive files beside it on the paired desktop: images, media, fonts and styles.
+/// Lets a foreground HTML preview read approved assets beside it on the paired desktop.
 /// The page only ever names a path under its own throwaway origin. The desktop resolves that path (symlinks included),
 /// and nothing is read unless the real path is still inside the HTML file's real folder.
 ///
 /// Known limit: the desktop resolves a path and reads it in two requests. Something on the desktop that swaps the checked
-/// file for a symlink between them could still have a passive file from elsewhere shown in the page, which has no way to
-/// send it anywhere. Closing that window needs a desktop read that confines the path itself.
+/// path for a symlink between them could still supply an allowed asset from elsewhere to the isolated page.
+/// Closing that window needs a desktop read that confines the path itself.
 nonisolated enum CompanionHTMLSiblingLimits {
     static let concurrentReads = 5
     static let cachedBytes = 48 * 1024 * 1024
@@ -14,6 +14,7 @@ nonisolated enum CompanionHTMLSiblingLimits {
     static let reads = 1024
     static let readBytes = 512 * 1024 * 1024
     static let pathLength = 1024
+    static let fontBytes = 4 * 1024 * 1024
 }
 
 /// The throwaway origin of one admitted page.
@@ -33,9 +34,9 @@ nonisolated struct CompanionHTMLSiblingOrigin: Equatable, Sendable {
     func relativePath(for url: URL) -> String? {
         let text = url.absoluteString
         guard text.utf8.starts(with: folderURL.utf8) else { return nil }
-        let raw = text.dropFirst(folderURL.count).prefix { $0 != "?" && $0 != "#" }
-        guard raw != "document", let path = String(raw).removingPercentEncoding,
-              path != "document", Self.isSafe(path) else { return nil }
+        let raw = String(text.dropFirst(folderURL.count).prefix { $0 != "?" && $0 != "#" })
+        guard !Self.containsDisallowedPercentEncoding(raw, malformed: false),
+              let path = raw.removingPercentEncoding, Self.isSafe(path) else { return nil }
         return path
     }
 
@@ -44,22 +45,20 @@ nonisolated struct CompanionHTMLSiblingOrigin: Equatable, Sendable {
         guard path.utf16.count <= CompanionHTMLSiblingLimits.pathLength else { return false }
         var form = path
         for _ in 0..<4 {
-            guard CompanionHTMLSiblingFolder.isDescending(form.utf8, windows: false),
+            guard form != "document", CompanionHTMLSiblingFolder.isDescending(form.utf8, windows: false),
                   !form.utf8.contains(UInt8(ascii: ":")) else { return false }
-            guard let decoded = form.removingPercentEncoding else {
-                // A stray `%` (`100%.png`) is only a name, but it must not hide an encoded dot, separator,
-                // double-encoding `%25`, colon `%3a`, or control byte (`%00`-`%1f`, `%7f`).
-                return !Self.containsDisallowedPercentEncoding(form)
-            }
+            let decoded = form.removingPercentEncoding
+            guard !Self.containsDisallowedPercentEncoding(form, malformed: decoded == nil) else { return false }
+            guard let decoded else { return true } // A stray `%` (`100%.png`) is only a name.
             guard !decoded.utf8.elementsEqual(form.utf8) else { return true }
             form = decoded
         }
         return false
     }
 
-    private static func containsDisallowedPercentEncoding(_ value: String) -> Bool {
+    private static func containsDisallowedPercentEncoding(_ value: String, malformed: Bool) -> Bool {
         let bytes = Array(value.utf8)
-        let disallowed: Set<UInt8> = [0x25, 0x2E, 0x2F, 0x3A, 0x5C, 0x7F]
+        let disallowed: Set<UInt8> = [0x2F, 0x3A, 0x5C, 0x7F]
         func hex(_ byte: UInt8) -> UInt8? {
             switch byte {
             case UInt8(ascii: "0")...UInt8(ascii: "9"): byte - UInt8(ascii: "0")
@@ -72,6 +71,8 @@ nonisolated struct CompanionHTMLSiblingOrigin: Equatable, Sendable {
             guard let hi = hex(bytes[index + 1]), let lo = hex(bytes[index + 2]) else { continue }
             let decoded = (hi << 4) | lo
             if decoded < 0x20 || disallowed.contains(decoded) { return true }
+            // A malformed escape must also leave no ambiguity about encoded dots or further decoding.
+            if malformed && (decoded == 0x25 || decoded == 0x2E) { return true }
         }
         return false
     }
@@ -154,51 +155,100 @@ nonisolated enum CompanionHTMLSiblingError: Error, Equatable {
 nonisolated struct CompanionHTMLSiblingAsset: Equatable, Sendable {
     let mimeType: String
     let bytes: Data
+    private let type: FileType
 
     private static let images: Set<String> = ["image/png", "image/jpeg", "image/gif", "image/webp", "image/svg+xml"]
     private static let media: Set<String> = [
         "video/webm", "video/mp4", "video/ogg",
         "audio/mpeg", "audio/mp4", "audio/aac", "audio/wav", "audio/ogg", "audio/flac", "audio/webm"
     ]
-    private static let fonts: Set<String> = ["font/woff2", "font/woff", "font/ttf", "font/otf", "font/collection"]
+    private static let fontMIMEByExtension = ["woff2": "font/woff2", "woff": "font/woff", "ttf": "font/ttf",
+                                              "otf": "font/otf", "ttc": "font/collection", "otc": "font/collection"]
+    static let scriptMIMEType = "text/javascript; charset=utf-8"
 
-    /// Before any read: only kinds that can pass `init`. Today's desktops call a font `other` and send no bytes for it.
-    @MainActor static func mayLoad(name: String, kind: String, size: Int?) -> Bool {
-        guard (size ?? 0) <= CompanionContent.maximumPreviewBytes else { return false }
-        switch kind {
-        case "image", "video", "audio", "font": return true
-        case "text": return isStylesheet(name)
-        default: return false
+    private static func filename(_ path: String) -> NSString {
+        (path.replacingOccurrences(of: "\\", with: "/") as NSString).lastPathComponent as NSString
+    }
+
+    static func fontMIMEType(for path: String) -> String? {
+        fontMIMEByExtension[filename(path).pathExtension.lowercased()]
+    }
+
+    /// Require the filename and the desktop preview kind to agree before requesting `/content` and again before serving it.
+    nonisolated enum FileType: Equatable, Sendable {
+        case script, stylesheet, image, media, font
+
+        init?(_ name: String) {
+            let filename = CompanionHTMLSiblingAsset.filename(name)
+            switch filename.pathExtension.lowercased() {
+            case "js", "mjs": self = .script
+            case "css": self = .stylesheet
+            case "apng", "png", "jpg", "jpeg", "jpe", "jfif", "gif", "webp", "svg": self = .image
+            // Desktop detects images from their bytes. A suffix-free name can use that same check.
+            case "" where filename.length > 0 && !filename.contains("."): self = .image
+            case "mp4", "m4v", "webm", "mov", "ogv", "mp3", "m4a", "aac", "wav", "ogg", "oga", "flac", "opus": self = .media
+            case let ext where CompanionHTMLSiblingAsset.fontMIMEByExtension[ext] != nil: self = .font
+            default: return nil
+            }
+        }
+
+        @MainActor func admits(kind: String, size: Int?) -> Bool {
+            let limit = self == .font ? CompanionHTMLSiblingLimits.fontBytes : CompanionContent.maximumPreviewBytes
+            guard (0...limit).contains(size ?? 0) else { return false }
+            switch self {
+            case .script: return kind == "text" || kind == "script"
+            case .stylesheet: return kind == "text"
+            case .image: return kind == "image"
+            case .media: return kind == "video" || kind == "audio"
+            case .font: return kind == "font" || kind == "other"
+            }
         }
     }
 
-    /// Scripts, pages and ordinary text never load into a page, whatever the page asked for them as.
     @MainActor init(_ content: CompanionContent) throws {
-        guard !content.tooLarge, !content.truncated, content.folder == nil, content.zipListing == nil else { throw CompanionHTMLSiblingError.refused }
-        if content.kind == "text", Self.isStylesheet(content.name), let text = content.text {
-            let encoded = Data(text.utf8)
-            guard encoded.count <= CompanionContent.maximumPreviewBytes else { throw CompanionHTMLSiblingError.refused }
-            mimeType = "text/css; charset=utf-8"; bytes = encoded; return
+        guard !content.tooLarge, !content.truncated, content.folder == nil, content.zipListing == nil,
+              let type = FileType(content.name), type.admits(kind: content.kind, size: content.size) else {
+            throw CompanionHTMLSiblingError.refused
         }
-        let allowed: Set<String> = switch content.kind {
-        case "image": Self.images
-        case "video", "audio": Self.media
-        case "font": Self.fonts
-        default: []
+        self.type = type
+        switch type {
+        case .script, .stylesheet:
+            let source: Data
+            if content.kind == "script", let bytes = content.bytes {
+                guard bytes.count <= CompanionContent.maximumPreviewBytes, String(data: bytes, encoding: .utf8) != nil else {
+                    throw CompanionHTMLSiblingError.refused
+                }
+                source = bytes
+            } else if let text = content.text, text.utf8.count <= CompanionContent.maximumPreviewBytes {
+                source = Data(text.utf8)
+            } else { throw CompanionHTMLSiblingError.refused }
+            guard (content.size ?? 0) <= source.count else { throw CompanionHTMLSiblingError.refused }
+            mimeType = type == .script ? Self.scriptMIMEType : "text/css; charset=utf-8"
+            bytes = source
+        case .image, .media:
+            let allowed = type == .image ? Self.images : Self.media
+            guard let mime = content.mimeType, allowed.contains(mime), let bytes = content.bytes, !bytes.isEmpty,
+                  bytes.count <= CompanionContent.maximumPreviewBytes else { throw CompanionHTMLSiblingError.refused }
+            mimeType = mime
+            self.bytes = bytes
+        case .font:
+            guard let mime = content.mimeType, mime == Self.fontMIMEType(for: content.name), let bytes = content.bytes,
+                  !bytes.isEmpty, bytes.count <= CompanionHTMLSiblingLimits.fontBytes,
+                  (content.size ?? 0) <= bytes.count else { throw CompanionHTMLSiblingError.refused }
+            mimeType = mime
+            self.bytes = bytes
         }
-        guard let type = content.mimeType, allowed.contains(type), let bytes = content.bytes, !bytes.isEmpty,
-              bytes.count <= CompanionContent.maximumPreviewBytes else { throw CompanionHTMLSiblingError.refused }
-        mimeType = type; self.bytes = bytes
     }
-
-    private static func isStylesheet(_ name: String) -> Bool { (name as NSString).pathExtension.lowercased() == "css" }
 
     /// Media players read a file in byte ranges; other requests get all of it.
     func response(range header: String?) -> (status: Int, headers: [String: String], body: Data) {
-        var headers = ["Content-Type": mimeType, "Accept-Ranges": "bytes", "Cache-Control": "no-store",
+        var headers = ["Content-Type": mimeType, "Cache-Control": "no-store",
                        "Referrer-Policy": "no-referrer", "X-Content-Type-Options": "nosniff"]
+        // Modules and fonts use CORS from the sandbox's opaque origin. The document still forbids connections.
+        if type == .script || type == .font { headers["Access-Control-Allow-Origin"] = "*" }
+        if type == .media { headers["Accept-Ranges"] = "bytes" }
         let result: (status: Int, body: Data)
-        if let header {
+        if type == .media, let header {
             if let range = Self.byteRange(header, count: bytes.count) {
                 headers["Content-Range"] = "bytes \(range.lowerBound)-\(range.upperBound - 1)/\(bytes.count)"
                 let start = bytes.startIndex
@@ -331,12 +381,15 @@ struct CompanionHTMLSiblingSource {
     }
 
     private func read(_ relative: String) async throws -> CompanionHTMLSiblingAsset {
+        guard let type = CompanionHTMLSiblingAsset.FileType(relative) else { throw CompanionHTMLSiblingError.refused }
         let folder = try await resolvedFolder()
         try Task.checkCancellation()
         let content = try await source.read(folder.path(of: relative)) { target in
             guard case .file(let real, let name, let kind, let size) = target, folder.contains(real),
-                  CompanionHTMLSiblingAsset.mayLoad(name: name, kind: kind, size: size) else { throw CompanionHTMLSiblingError.refused }
+                  CompanionHTMLSiblingAsset.FileType(real) == type, CompanionHTMLSiblingAsset.FileType(name) == type,
+                  type.admits(kind: kind, size: size) else { throw CompanionHTMLSiblingError.refused }
         }
+        guard CompanionHTMLSiblingAsset.FileType(content.name) == type else { throw CompanionHTMLSiblingError.refused }
         return try CompanionHTMLSiblingAsset(content)
     }
 

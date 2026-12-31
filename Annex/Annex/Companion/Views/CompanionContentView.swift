@@ -1327,7 +1327,7 @@ private struct CompanionContentPage: View {
         }
         return .init(document: document, windows: (archiveLinkRules ?? store.fileLinkRules(for: target)).windows,
                      resolve: { [store, target] in try await store.resolveLink($0, target: target) },
-                     read: { [store, target] in try await store.linkContent($0, target: target, admit: $1) })
+                     read: { [store, target] in try await store.linkContent($0, target: target, htmlSibling: true, admit: $1) })
     }
     @ViewBuilder private func textPreview(_ text: String, for content: CompanionContent) -> some View {
         if CompanionMarkdownFilePreview.isMarkdown(content) {

@@ -14,11 +14,12 @@ import WebKit
     """
     private var coordinator: CompanionHTMLSandbox.Coordinator?
     private var probe: CompanionHTMLNativeLoadProbe?
+    private var schemeProbe: SchemeProbe?
     private var closeWindow: (@MainActor () -> Void)?
     private var opened: [Result<String, any Error>] = []
 
     override func tearDown() async throws {
-        coordinator?.retire(); coordinator = nil; probe = nil
+        coordinator?.retire(); coordinator = nil; probe = nil; schemeProbe = nil
         closeWindow?(); closeWindow = nil; opened = []
         try await super.tearDown()
     }
@@ -26,6 +27,7 @@ import WebKit
     private final class Desktop {
         var files: [String: CompanionContent] = [:]
         var real: [String: String] = [:]
+        var resolvedKind: [String: String] = [:]
         private(set) var resolved: [String] = []
         private(set) var read: [String] = []
         private(set) var mostReading = 0
@@ -33,16 +35,18 @@ import WebKit
         var held = false
 
         init() { files["index.html"] = .init(kind: "text", name: "index.html", text: "") }
-        func add(_ name: String, kind: String = "image", type: String? = "image/png", bytes: Data? = nil, text: String? = nil, real: String? = nil) {
+        func add(_ name: String, kind: String = "image", type: String? = "image/png", bytes: Data? = nil, text: String? = nil,
+                 real: String? = nil, truncated: Bool = false) {
             let bytes = text == nil ? bytes ?? CompanionMediaSyntheticFixtures.solidPNG(colorIndex: 1) : nil
-            files[name] = .init(kind: kind, name: (name as NSString).lastPathComponent, mimeType: type, bytes: bytes, text: text)
+            files[name] = .init(kind: kind, name: ((real ?? name) as NSString).lastPathComponent,
+                                mimeType: type, bytes: bytes, text: text, truncated: truncated)
             self.real[name] = real
         }
         private func link(_ href: String) -> CompanionLinkTarget {
             resolved.append(href)
             let name = href.hasPrefix("/site/") ? String(href.dropFirst(6)) : href
             guard let file = files[name] else { return .missing }
-            return .file(path: real[name] ?? "/site/" + name, name: file.name, kind: file.kind, size: file.bytes?.count)
+            return .file(path: real[name] ?? "/site/" + name, name: file.name, kind: resolvedKind[name] ?? file.kind, size: file.loadedBytes)
         }
         var source: CompanionHTMLSiblingSource {
             .init(document: "index.html", windows: false, resolve: { self.link($0) }, read: { href, admit in
@@ -57,11 +61,13 @@ import WebKit
         }
     }
 
-    private func start(_ source: String, desktop: Desktop?) async throws -> WKWebView {
+    private func start(_ source: String, desktop: Desktop?, recordSchemeTraffic: Bool = false) async throws -> WKWebView {
         try await CompanionHTMLWebKitTestSupport.warmUpIfNeeded(in: self)
         let siblings = desktop.map { CompanionHTMLSandbox.Siblings(source: $0.source, open: { [weak self] in self?.opened.append($0) }) }
         let coordinator = CompanionHTMLSandbox.Coordinator(stopped: { XCTFail("Stopped: \($0)") }, siblings: siblings)
-        let view = CompanionHTMLSandbox.makeWebView(coordinator: coordinator)
+        let schemeProbe = recordSchemeTraffic ? SchemeProbe(coordinator.document) : nil
+        self.schemeProbe = schemeProbe
+        let view = CompanionHTMLSandbox.makeWebView(coordinator: coordinator, documentHandler: schemeProbe)
         self.coordinator = coordinator
         closeWindow = try await CompanionHTMLWebKitTestSupport.mount(view, in: self)
         let probe = CompanionHTMLNativeLoadProbe(view: view, coordinator: coordinator); self.probe = probe
@@ -69,10 +75,69 @@ import WebKit
         try await probe.waitForFinish()
         return view
     }
+
+    /// Observe the production handler's requests and responses without replacing their contents.
+    @MainActor private final class SchemeProbe: NSObject, WKURLSchemeHandler {
+        let document: CompanionHTMLSandbox.Document
+        private var active: [ObjectIdentifier: RecordedTask] = [:]
+        private(set) var responses: [(URLRequest, HTTPURLResponse)] = []
+
+        init(_ document: CompanionHTMLSandbox.Document) { self.document = document }
+
+        func webView(_ webView: WKWebView, start task: any WKURLSchemeTask) {
+            let key = ObjectIdentifier(task)
+            let recorded = RecordedTask(task: task, received: { [weak self] request, response in
+                self?.responses.append((request, response))
+            }, completed: { [weak self] in self?.active[key] = nil })
+            active[key] = recorded
+            document.webView(webView, start: recorded)
+        }
+
+        func webView(_ webView: WKWebView, stop task: any WKURLSchemeTask) {
+            guard let recorded = active.removeValue(forKey: ObjectIdentifier(task)) else { return }
+            document.webView(webView, stop: recorded)
+        }
+
+        @MainActor private final class RecordedTask: NSObject, WKURLSchemeTask {
+            let task: any WKURLSchemeTask
+            let received: (URLRequest, HTTPURLResponse) -> Void
+            let completed: () -> Void
+            var request: URLRequest { task.request }
+
+            init(task: any WKURLSchemeTask, received: @escaping (URLRequest, HTTPURLResponse) -> Void, completed: @escaping () -> Void) {
+                self.task = task; self.received = received; self.completed = completed
+            }
+
+            func didReceive(_ response: URLResponse) {
+                if let http = response as? HTTPURLResponse { received(request, http) }
+                task.didReceive(response)
+            }
+            func didReceive(_ data: Data) { task.didReceive(data) }
+            func didFinish() { completed(); task.didFinish() }
+            func didFailWithError(_ error: any Error) { completed(); task.didFailWithError(error) }
+        }
+    }
     private func run(_ script: String, in view: WKWebView) async throws -> String? {
         try await view.callAsyncJavaScript(script, contentWorld: .page) as? String
     }
     private static let widths = "return ['eager','lazy','lightbox'].map(id=>document.getElementById(id).naturalWidth).join(',')"
+    // A synthetic WOFF2 font with one triangular A glyph, generated for this test.
+    private static let fixtureFont = Data(base64Encoded: """
+    d09GMgABAAAAAAFsAAoAAAAAA1QAAAElAAEAAAAAAAAAAAAAAAAAAAAAAAAAAAAABmAANAocNgE2AiQDBgsGAAQgBYJEByYbswIA
+    Lgps5zSpVLnp3JS6Mgz5KR76xtqfnT1DxJNoNi1Bu0UiJdMCj0xJVAiFfEfnFknj2YG8wDo8ogvSvdJ28x8Yx/K2LgXpsl7tNza/
+    mU3q1j8omiBnRRSsqyLdpsqclyCFEvR19Z3MpaChQh0Ix7gGp6Rc6kYu+QYALIGCxJgUGFMtoaoCp12rUxYACqgIJJqACojsfSK+
+    bR0IBG9fP0EmHPxzkX/wexsyOd3ypslW+UQqILiDyX4pFI7ucwgUKUABAECPdzgIgwhQtAwKkMZNCFBN2hCgadyEFLUjLDjboxjw
+    iLTuFdW2D2728vX24Cx1//2czRdUlgSHhFSOR/CdmGEDbqQ8LnBl8Ls9To1Yo/OYFcRTsoe06uQWxACh0AyvAQ==
+    """, options: .ignoreUnknownCharacters)!
+
+    private static let storageProbe = """
+    let storage;
+    try { localStorage.setItem('test', 'yes'); storage = localStorage.getItem('test'); }
+    catch (error) { storage = error.name; }
+    let cookieDenied;
+    try { document.cookie = 'test=yes'; cookieDenied = document.cookie === ''; }
+    catch (error) { cookieDenied = error.name === 'SecurityError'; }
+    """
 
     private func reportDesktop() async throws -> Desktop {
         let desktop = Desktop()
@@ -87,12 +152,113 @@ import WebKit
     }
 
     func testWithoutSiblingsThePageStaysASingleDocument() async throws {
-        let view = try await start(Self.report, desktop: nil)
+        let view = try await start(Self.report + """
+        <script src="app.js" onerror="document.body.dataset.classic='blocked'"></script>
+        <script type="module" src="app.mjs" onerror="document.body.dataset.module='blocked'"></script>
+        <script>document.body.dataset.inline='ran'</script>
+        """, desktop: nil, recordSchemeTraffic: true)
         XCTAssertNil(coordinator?.document.siblings)
         XCTAssertEqual(view.configuration.userContentController.userScripts.count, 1)
         XCTAssertEqual(coordinator?.document.csp, CompanionHTMLPreviewPolicy.csp)
         let state = try await run("document.getElementById('lazy').scrollIntoView();await new Promise(r=>setTimeout(r,500));" + Self.widths, in: view)
         XCTAssertEqual(state, "0,0,0")
+        let scripts = try await run("return [document.body.dataset.inline,document.body.dataset.classic,document.body.dataset.module].join(',')", in: view)
+        XCTAssertEqual(scripts, "ran,blocked,blocked")
+        XCTAssertEqual(schemeProbe?.responses.map { $0.0.url?.lastPathComponent }, ["document"])
+    }
+
+    func testClassicScriptsModulesFontsAndMediaWorkInAnOpaquePreview() async throws {
+        let desktop = try await reportDesktop()
+        desktop.add("report.css", kind: "text", type: nil, text: """
+        @font-face { font-family: Report; src: url(fonts/report.woff2) format('woff2'); }
+        #styled { color: rgb(1, 2, 3); font-family: Report; }
+        """)
+        desktop.add("fonts/report.woff2", kind: "other", type: "font/woff2", bytes: Self.fixtureFont)
+        // A mono, 8-bit PCM WAV with one second of silence at 8 kHz.
+        let waveHeader: [UInt8] = [82, 73, 70, 70, 100, 31, 0, 0, 87, 65, 86, 69, 102, 109, 116, 32, 16, 0, 0, 0,
+                                   1, 0, 1, 0, 64, 31, 0, 0, 64, 31, 0, 0, 1, 0, 8, 0, 100, 97, 116, 97, 64, 31, 0, 0]
+        desktop.add("cue.wav", kind: "audio", type: "audio/wav", bytes: Data(waveHeader) + Data(repeating: 128, count: 8000))
+        let scriptTags = (1...16).map { index in
+            let script = switch index {
+            case 1: "globalThis.order = [1];"
+            case 16: """
+                order.push(16);
+                document.getElementById('classic').textContent = 'Ready';
+                document.getElementById('bump').addEventListener('click', () => {
+                  document.getElementById('classic').textContent = ++window.score;
+                });
+                window.score = 16;
+                """
+            default: "order.push(\(index));"
+            }
+            desktop.add("code/\(index).js", kind: "text", type: nil, text: script)
+            return "<script src='code/\(index).js'></script>"
+        }.joined()
+        desktop.add("code/mod.mjs", kind: "text", type: nil, text: """
+        import { label } from './dep.mjs';
+        const output = document.getElementById('module-output');
+        output.textContent = label;
+        document.getElementById('bump').addEventListener('click', () => { output.textContent = label + ':' + window.score; });
+        """)
+        desktop.add("code/dep.mjs", kind: "script", type: nil, bytes: Data("export { label } from './label.js';".utf8))
+        desktop.add("code/label.js", kind: "text", type: nil, text: "export const label = 'Montréal';")
+
+        let view = try await start(Self.report + """
+        <button id="bump">Add</button><output id="classic"></output><output id="module-output"></output>
+        <audio id="cue" controls muted preload="auto" src="cue.wav"></audio>
+        \(scriptTags)<script type="module" src="code/mod.mjs"></script>
+        """, desktop: desktop, recordSchemeTraffic: true)
+        XCTAssertFalse(view.configuration.websiteDataStore.isPersistent)
+        let state = try await run(Self.storageProbe + """
+        const text = id => document.getElementById(id).textContent;
+        // Navigation can finish before WebKit evaluates the imported module graph.
+        for (let i = 0; i < 100 && !text('module-output'); i++) await new Promise(r => setTimeout(r, 50));
+        const initial = [text('classic'), text('module-output')];
+        document.getElementById('bump').click();
+        const clip = document.getElementById('clip'), cue = document.getElementById('cue');
+        clip.play().catch(() => {});
+        cue.play().catch(() => {});
+        const faces = await document.fonts.load('16px Report', 'A').catch(() => []);
+        for (let i = 0; i < 100 && (!clip.videoWidth || !cue.readyState); i++) await new Promise(r => setTimeout(r, 100));
+        return [origin, storage, cookieDenied, order.join(','), ...initial, text('classic'), text('module-output'),
+          getComputedStyle(document.getElementById('styled')).color, document.getElementById('eager').naturalWidth,
+          faces.length === 1 && faces[0].status === 'loaded', clip.videoWidth > 0 && clip.error === null,
+          cue.duration === 1 && cue.error === null].join('|');
+        """, in: view)
+        let order = (1...16).map(String.init).joined(separator: ",")
+        XCTAssertEqual(state, "null|SecurityError|true|\(order)|Ready|Montréal|17|Montréal:17|rgb(1, 2, 3)|64|true|true|true")
+
+        let traffic = try XCTUnwrap(schemeProbe?.responses)
+        for (request, response) in traffic {
+            XCTAssertNil(request.value(forHTTPHeaderField: "Cookie"))
+            XCTAssertNil(request.value(forHTTPHeaderField: "Authorization"))
+            XCTAssertNil(request.value(forHTTPHeaderField: "Referer"))
+            XCTAssertEqual(response.value(forHTTPHeaderField: "X-Content-Type-Options"), "nosniff")
+            XCTAssertEqual(response.value(forHTTPHeaderField: "Cache-Control"), "no-store")
+            XCTAssertEqual(response.value(forHTTPHeaderField: "Referrer-Policy"), "no-referrer")
+            XCTAssertNil(response.value(forHTTPHeaderField: "Access-Control-Allow-Credentials"))
+        }
+        func response(_ name: String) throws -> HTTPURLResponse {
+            try XCTUnwrap(traffic.first { $0.0.url?.lastPathComponent == name }?.1, name)
+        }
+        for script in ["1.js", "16.js", "mod.mjs", "dep.mjs", "label.js"] {
+            let reply = try response(script)
+            XCTAssertEqual(reply.value(forHTTPHeaderField: "Content-Type"), "text/javascript; charset=utf-8")
+            XCTAssertEqual(reply.value(forHTTPHeaderField: "Access-Control-Allow-Origin"), "*")
+        }
+        let font = try response("report.woff2")
+        XCTAssertEqual(font.value(forHTTPHeaderField: "Content-Type"), "font/woff2")
+        XCTAssertEqual(font.value(forHTTPHeaderField: "Access-Control-Allow-Origin"), "*")
+        XCTAssertEqual(try response("cue.wav").value(forHTTPHeaderField: "Content-Type"), "audio/wav")
+        let ranges = traffic.filter { $0.0.url?.lastPathComponent == "clip.mp4" && $0.0.value(forHTTPHeaderField: "Range") != nil }
+        XCTAssertFalse(ranges.isEmpty, "The media player should ask for at least one byte range")
+        for (_, range) in ranges {
+            XCTAssertEqual(range.statusCode, 206)
+            XCTAssertEqual(range.value(forHTTPHeaderField: "Content-Type"), "video/mp4")
+            XCTAssertEqual(range.value(forHTTPHeaderField: "Accept-Ranges"), "bytes")
+            XCTAssertTrue(range.value(forHTTPHeaderField: "Content-Range")?.hasPrefix("bytes ") == true)
+        }
+        XCTAssertEqual(desktop.read.filter { $0.hasSuffix("/clip.mp4") }.count, 1)
     }
 
     func testImagesStylesPosterAndVideoBesideThePageLoad() async throws {
@@ -117,28 +283,65 @@ import WebKit
         XCTAssertTrue(opened.isEmpty)
     }
 
-    func testEscapesScriptsFramesAndConnectionsNeverReachADesktopRead() async throws {
+    func testRefusedAssetsAndConnectionsStayBlockedWithSiblingScriptsEnabled() async throws {
+        let trap = try CompanionHTMLNetworkTrap()
+        defer { trap.close() }
+        try await trap.start()
         let desktop = Desktop()
         desktop.add("escape.png", real: "/etc/secret.png"); desktop.add("neighbour.png", real: "/site-private/x.png")
-        desktop.add("app.js", kind: "text", type: "application/javascript", text: "globalThis.escaped=1")
-        desktop.add("module.js", kind: "image", type: "image/png"); desktop.add("frame.html", kind: "text", type: "text/html", text: "<script>parent.escaped=1</script>")
-        desktop.add("data.json", kind: "text", type: "application/json", text: "{}"); desktop.add("x.png")
+        desktop.add("app.js", kind: "text", type: nil, text: "globalThis.appLoaded = true;")
+        desktop.add("outside.js", kind: "text", type: nil, text: "globalThis.escaped = true;", real: "/site-private/outside.js")
+        desktop.add("truncated.js", kind: "text", type: nil, text: "globalThis.escaped = true;", truncated: true)
+        desktop.add("report.css", kind: "text", type: nil, text: "globalThis.escaped = true;")
+        desktop.add("module.js", kind: "image")
+        desktop.add("changed.js", kind: "image"); desktop.resolvedKind["changed.js"] = "text"
+        desktop.files["legacy.woff2"] = .init(kind: "other", name: "legacy.woff2")
+        desktop.add("fake.bin", kind: "other", type: "font/woff2", bytes: Self.fixtureFont)
+        desktop.add("frame.html", kind: "text", type: "text/html", text: "<script>parent.escaped=1</script>")
+        desktop.add("data.json", kind: "text", type: "application/json", text: "globalThis.escaped = true;"); desktop.add("x.png")
+        let refusedScripts = ["module.js", "changed.js", "truncated.js", "outside.js", "../escape.js", "data.json", "index.html", "report.css",
+                              "https://siblings.html-preview-test.invalid/evil.js", "\(trap.http)/evil.js"]
+        let refusedTags = refusedScripts.enumerated().map { index, name in
+            "<script \(index == 0 ? "type='module'" : "") src='\(name)' onerror='this.dataset.blocked=1'></script>"
+        }.joined()
         let view = try await start("""
-        <script src="app.js"></script><script type="module" src="module.js"></script><iframe src="frame.html"></iframe><object data="x.png"></object><embed src="x.png">
+        <script src="app.js"></script>\(refusedTags)<iframe src="frame.html"></iframe><object data="x.png"></object><embed src="x.png">
         <img src="escape.png"><img src="neighbour.png"><img src="../x.png"><img src="%2e%2e/x.png"><img src="%252e%252e/x.png"><img src="/x.png"><img src="//site/x.png">
-        <img src="a\\x.png"><img src="index.html"><img src="document"><img src="data.json"><img src="frame.html"><img src="file:///site/x.png"><img src="https://siblings.html-preview-test.invalid/x.png">
-        """, desktop: desktop)
+        <img src="a\\x.png"><img src="index.html"><img src="document"><img src="data.json"><img src="frame.html"><img src="file:///site/x.png"><img src="https://siblings.html-preview-test.invalid/x.png"><img src="\(trap.http)/image">
+        <link rel="stylesheet" href="\(trap.http)/style.css">
+        """, desktop: desktop, recordSchemeTraffic: true)
         let state = try await run("""
         const tried = [];
-        for (const go of [() => fetch('x.png'), () => fetch('data.json'), () => import('./app.js')]) { try { await go(); tried.push('open'); } catch { tried.push('denied'); } }
-        await new Promise(r => { const q = new XMLHttpRequest(); q.onloadend = () => { tried.push(q.status === 0 ? 'denied' : 'open'); r(); }; try { q.open('GET', 'x.png'); q.send(); } catch { q.onloadend(); } });
-        await new Promise(r => setTimeout(r, 500));
-        return tried.join(',') + '|' + typeof globalThis.escaped + '|' + [...document.images].map(i => i.naturalWidth).join('');
+        const fonts = await Promise.all(['legacy.woff2', 'fake.bin'].map(url =>
+          new FontFace('RefusedFont', 'url(' + url + ')').load().then(() => 'open', () => 'denied')));
+        for (const url of ['x.png', 'data.json', 'app.js', 'https://siblings.html-preview-test.invalid/fetch', '\(trap.http)/fetch']) {
+          try { await fetch(url); tried.push('open'); } catch { tried.push('denied'); }
+        }
+        for (const url of ['app.js', '\(trap.http)/xhr']) {
+          await new Promise(r => {
+            const q = new XMLHttpRequest(); q.onloadend = () => { tried.push(q.status === 0 ? 'denied' : 'open'); r(); };
+            try { q.open('GET', url); q.send(); } catch { q.onloadend(); }
+          });
+        }
+        const socket = await new Promise(r => {
+          try {
+            const s = new WebSocket('\(trap.socket)/socket'); s.onopen = () => { s.close(); r('open'); };
+            s.onerror = () => r('denied');
+          } catch { r('denied'); }
+        });
+        return [fonts.join(','), tried.join(','), socket, typeof navigator.sendBeacon, globalThis.appLoaded, typeof globalThis.escaped,
+          [...document.images].map(i => i.naturalWidth).join(''), document.querySelectorAll('script[data-blocked]').length].join('|');
         """, in: view)
-        XCTAssertEqual(state, "denied,denied,denied,denied|undefined|" + String(repeating: "0", count: 14))
-        XCTAssertEqual(desktop.read, [], "Nothing refused may be read")
+        XCTAssertEqual(state, "denied,denied|denied,denied,denied,denied,denied,denied,denied|denied|undefined|true|undefined|" + String(repeating: "0", count: 15) + "|\(refusedScripts.count)")
+        XCTAssertEqual(Set(desktop.read), ["/site/app.js", "/site/changed.js", "/site/truncated.js", "/site/report.css", "/site/legacy.woff2"])
+        XCTAssertEqual(schemeProbe?.responses.compactMap { $0.0.url?.lastPathComponent }.sorted(), ["app.js", "document", "report.css"])
+        let stylesheet = try XCTUnwrap(schemeProbe?.responses.first { $0.0.url?.lastPathComponent == "report.css" }?.1)
+        XCTAssertEqual(stylesheet.value(forHTTPHeaderField: "Content-Type"), "text/css; charset=utf-8")
+        XCTAssertEqual(stylesheet.value(forHTTPHeaderField: "X-Content-Type-Options"), "nosniff")
         let asked = Set(desktop.resolved)
-        XCTAssertTrue(asked.isSubset(of: ["index.html", "/site/escape.png", "/site/neighbour.png", "/site/index.html", "/site/data.json", "/site/frame.html"]), "\(asked)")
+        XCTAssertEqual(asked, ["index.html", "/site/app.js", "/site/escape.png", "/site/neighbour.png", "/site/module.js", "/site/changed.js", "/site/truncated.js", "/site/outside.js", "/site/report.css", "/site/legacy.woff2"])
+        XCTAssertEqual(trap.snapshot.tcpConnections, 0)
+        XCTAssertEqual(trap.snapshot.datagrams, 0)
     }
 
     func testScriptsCannotOpenSiblingsOrNavigate() async throws {

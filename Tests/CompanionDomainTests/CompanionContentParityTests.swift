@@ -217,6 +217,64 @@ import Testing
         await #expect(throws: CompanionServiceError.self) { try await h.service.content(.file("source.swift"), target: h.target) }
     }
 
+    @Test func htmlSiblingWireKindsKeepTheirPayloadAndRefusalFlags() async throws {
+        let h = try await harness()
+        defer { h.stop() }
+        let source = "export const label = 'Montréal';"
+        let script = Data(source.utf8)
+        let font = Data([0x77, 0x4f, 0x46, 0x32])
+        await h.transport.setRead("chatContent", .object(["kind": .string("script"), "name": .string("module.mjs"),
+            "size": .integer(Int64(script.count)), "base64": .string(script.base64EncodedString()), "mimeType": .string("image/svg+xml")]))
+        let module = try await h.service.content(.file("module.mjs"), target: h.target)
+        #expect(module.kind == "script" && module.bytes == script && module.size == script.count)
+        #expect(module.mimeType == "text/javascript; charset=utf-8")
+
+        for kind in ["text", "script"] {
+            await h.transport.setRead("chatContent", .object(["kind": .string(kind), "name": .string("module.mjs"),
+                "text": .string(source), "truncated": .bool(true)]))
+            let truncated = try await h.service.content(.file("module.mjs"), target: h.target)
+            #expect(truncated.kind == kind && truncated.text == source && truncated.truncated)
+        }
+
+        let fullSource = String(repeating: " ", count: CompanionContent.maximumTextPreviewBytes + 1) + source
+        for kind in ["text", "script"] {
+            await h.transport.setRead("chatContent", .object(["kind": .string(kind), "name": .string("module.mjs"), "text": .string(fullSource)]))
+            await #expect(throws: CompanionServiceError.self) { try await h.service.content(.file("module.mjs"), target: h.target) }
+            let fullScript = try await h.service.htmlSiblingContent(.file("module.mjs"), target: h.target)
+            #expect(fullScript.text == fullSource && !fullScript.truncated)
+        }
+
+        await h.transport.setRead("chatContent", .object(["kind": .string("font"), "name": .string("report.woff2"),
+            "mimeType": .string("font/woff2"), "base64": .string(font.base64EncodedString()), "tooLarge": .bool(true)]))
+        let oversized = try await h.service.content(.file("report.woff2"), target: h.target)
+        #expect(oversized.kind == "font" && oversized.bytes == font && oversized.mimeType == "font/woff2" && oversized.tooLarge)
+
+        await h.transport.setRead("chatContent", .object(["kind": .string("other"), "name": .string("report.woff2"),
+            "size": .integer(Int64(font.count)), "mimeType": .string("font/woff2"), "base64": .string(font.base64EncodedString())]))
+        let desktopFont = try await h.service.htmlSiblingContent(.file("report.woff2"), target: h.target)
+        #expect(desktopFont.kind == "other" && desktopFont.bytes == font && desktopFont.mimeType == "font/woff2")
+        #expect(try CompanionHTMLSiblingAsset(desktopFont).bytes == font)
+
+        let refusedResponses: [[String: AnnexJSON]] = [
+            ["name": .string("report.woff2")],
+            ["name": .string("fake.bin"), "mimeType": .string("font/woff2"), "base64": .string(font.base64EncodedString())],
+            ["name": .string("report.woff2"), "size": .integer(Int64(CompanionHTMLSiblingLimits.fontBytes + 1)),
+             "mimeType": .string("font/woff2"), "base64": .string(font.base64EncodedString())]
+        ]
+        for response in refusedResponses {
+            var wire = response
+            wire["kind"] = .string("other")
+            await h.transport.setRead("chatContent", .object(wire))
+            let refused = try await h.service.htmlSiblingContent(.file("report.woff2"), target: h.target)
+            #expect(refused.kind == "other" && refused.bytes == nil && refused.mimeType == nil)
+            #expect(throws: CompanionHTMLSiblingError.refused) { try CompanionHTMLSiblingAsset(refused) }
+        }
+
+        await h.transport.setRead("chatContent", .object(["kind": .string("script"), "name": .string("data.json"), "text": .string(source)]))
+        let mislabeled = try await h.service.content(.file("data.json"), target: h.target)
+        #expect(mislabeled.kind == "other" && mislabeled.text == nil)
+    }
+
     @Test func zipListingRequiresTheDeclaredVersionAndMatchingCaps() async throws {
         let caps: AnnexJSON = .object(["maxEntries": .integer(1000), "maxDirectoryEntries": .integer(10000), "maxNameBytes": .integer(1024), "maxCentralDirectoryBytes": .integer(4194304), "maxTotalUncompressedBytes": .integer(1073741824), "maxCompressionRatio": .integer(1000)])
         let payload: AnnexJSON = .object(["kind": .string("zip"), "name": .string("sample.zip"), "size": .integer(100), "entryCount": .integer(1), "truncated": .bool(false), "caps": caps,
@@ -263,11 +321,8 @@ import Testing
                 "base64": .string(data.base64EncodedString()), "truncated": .bool(true)]))
             let content = try await h.service.content(.file("future.bin"), target: h.target)
             #expect(content.kind == "other" && content.name == "future.bin" && content.pdfBytes == nil)
-            if kind == "other" {
-                #expect(content.bytes == data && content.text != nil && content.mimeType == "image/svg+xml" && content.truncated)
-            } else {
-                #expect(content.bytes == nil && content.text == nil && content.mimeType == nil && !content.truncated)
-            }
+            #expect(content.bytes == nil && content.text == nil && content.mimeType == nil)
+            #expect(content.truncated == (kind == "other"))
         }
         let malformed: [AnnexJSON] = [
             .object(["name": .string("a.bin")]), .object(["kind": .integer(1), "name": .string("a.bin")]),

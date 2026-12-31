@@ -25,12 +25,30 @@ placeholders or literal source. Inline/nested images show labeled placeholders. 
 JSX components, directives, math and diagrams have no executable renderer. Source remains available for unsupported
 syntax. This policy is file-only; chat rendering and the pinned desktop contract/fixtures are unchanged.
 
-An HTML file opened from the desktop runs in an isolated page that can show passive files beside it: images, media, fonts
-and stylesheets, never scripts, pages or data. The page names a path under its own throwaway origin; the phone asks the
-desktop to resolve it (`/link`) and reads it (`/content`) only if the real path is inside the HTML file's real folder, so
-`..` and symlinks can't leave it. Those are two requests, so a file swapped on the desktop between them isn't caught.
-A tapped link to a file in that folder opens in the app's own viewer; the page never navigates, and a script can't open
-one. Current desktops send no bytes for font files. Chat card thumbnails load no other files.
+An HTML file opened from the desktop can load classic JavaScript and ES modules (`.js` and `.mjs`), stylesheets, images,
+audio, video, and fonts from its folder. Each load has a fresh `clubhouse-html-preview` URL in a nonpersistent WebKit
+view. The CSP sandbox gives the document an opaque origin and blocks connections, external resources, frames, workers,
+and forms. Script and font responses allow credential-free CORS so WebKit can load modules and web fonts from that
+opaque origin. Script responses use `text/javascript; charset=utf-8` with `nosniff`. Chat card thumbnails load only
+their own document. A person's tap on a link in the folder can open the file in the app's viewer.
+
+The phone checks the requested asset extension, asks Desktop to resolve the path (`/link`), and reads it (`/content`)
+only when the resolved path and type are allowed inside the HTML file's real folder. This rejects traversal, symlinks
+that resolve outside the folder, and non-asset siblings such as HTML, JSON, and text files. The check and read are two
+requests. If a process on Desktop swaps the checked path for a symlink between them, an otherwise allowed asset could
+still be read from elsewhere and supplied to the isolated page. Closing that window requires a Desktop read that
+enforces folder containment when it opens the file.
+
+Current Desktop `/content` responses send JavaScript and CSS as `{ kind: "text", name, size, text, truncated }`, with a
+512 KiB text prefix. Go refuses any truncated or oversized script or stylesheet. An image or other kind reported for a
+`.js` or `.mjs` name is refused. Go also accepts a future `kind: "script"` response with UTF-8 `base64` bytes or `text`,
+up to the 8 MiB decoded asset limit for sibling scripts. Ordinary text previews, including scripts opened directly,
+keep the 512 KiB wire limit plus two bytes for a UTF-8 replacement character at the truncation boundary.
+Desktop supplies images and media as typed `base64` bytes up to 8 MiB. Desktop #6874 (`77a541e1`) supplies
+signature-verified `.woff`, `.woff2`, `.otf`, and `.ttf` files as `kind: "other"` with a matching font MIME type
+and `base64` bytes up to 4 MiB. Larger fonts return `tooLarge` without bytes. Older Desktops and files with invalid
+font signatures return `kind: "other"` without a font payload, so Go refuses to serve them. Go also accepts a
+future `kind: "font"` payload with the same filename, MIME, and byte checks.
 
 PDF, image and other binary previews hold at most 8 MiB of decoded bytes (`CompanionContent.maximumPreviewBytes`,
 12 MiB encoded on the wire). PDFKit opens the bytes in memory with no document URL, and only for content the desktop
