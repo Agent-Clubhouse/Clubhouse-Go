@@ -859,7 +859,10 @@ import ClubhouseTransport
             else { value = try await transport(for: target.hostID).read(route) }
             guard let kind = value["kind"]?.string,
                   let name = value["name"]?.string else { throw AnnexTransportError.malformedResponse }
-            guard (value["text"]?.string?.utf8.count ?? 0) <= CompanionContent.maximumTextPreviewBytes else { throw AnnexTransportError.responseTooLarge }
+            let fileType = CompanionHTMLSiblingAsset.FileType(name)
+            let textLimit = fileType == .script && (kind == "text" || kind == "script")
+                ? CompanionContent.maximumPreviewBytes : CompanionContent.maximumTextPreviewBytes
+            guard (value["text"]?.string?.utf8.count ?? 0) <= textLimit else { throw AnnexTransportError.responseTooLarge }
             let encoded = value["base64"]?.string
             guard (encoded?.utf8.count ?? 0) <= 12 * 1024 * 1024 else { throw AnnexTransportError.responseTooLarge }
             let bytes = encoded.flatMap { Data(base64Encoded: $0) }
@@ -872,12 +875,20 @@ import ClubhouseTransport
                 return .init(kind: "zip", name: name, mimeType: "application/zip", size: value["size"]?.integer.flatMap { $0 >= 0 ? Int(exactly: $0) : nil },
                              truncated: listing.truncated, zipListing: listing)
             }
-            // Future kinds stay named file chips, never active content selected by their MIME or payload.
-            // Known `other` retains its existing semantics; malformed envelopes and caps still reject above.
-            guard ["image", "text", "video", "audio", "pdf", "other"].contains(kind) else {
+            let declaredMIME = value["mimeType"]?.string
+            let mimeType: String?
+            switch kind {
+            case "image", "text", "video", "audio", "pdf", "other":
+                mimeType = declaredMIME
+            case "script" where fileType == .script:
+                mimeType = CompanionHTMLSiblingAsset.scriptMIMEType
+            case "font" where fileType == .font:
+                mimeType = declaredMIME.flatMap { CompanionHTMLSiblingAsset.fontMIMETypes.contains($0) ? $0 : nil }
+            default:
+                // Unknown kinds carry metadata only.
                 return .init(kind: "other", name: name, size: value["size"]?.integer.flatMap { $0 >= 0 ? Int(exactly: $0) : nil }, tooLarge: value["tooLarge"].boolValue)
             }
-            return .init(kind: kind, name: name, mimeType: value["mimeType"]?.string,
+            return .init(kind: kind, name: name, mimeType: mimeType,
                          size: value["size"]?.integer.flatMap { $0 >= 0 ? Int(exactly: $0) : nil }, bytes: bytes,
                          text: value["text"]?.string, truncated: value["truncated"].boolValue, tooLarge: value["tooLarge"].boolValue)
     }

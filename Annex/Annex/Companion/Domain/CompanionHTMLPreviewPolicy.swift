@@ -17,12 +17,11 @@ nonisolated enum CompanionHTMLPreviewPolicy {
     }
     /// The preview never loads remote content; people leave the sandbox for the browser instead. Nothing can turn it on.
     static let csp = "default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src data: blob:; font-src data: blob:; media-src data: blob:; connect-src 'none'; frame-src 'none'; child-src 'none'; worker-src 'none'; object-src 'none'; base-uri 'none'; form-action 'none'; sandbox allow-scripts"
-    /// With siblings, passive content may also come from this page's own throwaway origin, which the app answers itself.
-    /// Scripts, frames and connections stay as closed as without.
+    /// With siblings, these resources may also come from this page's throwaway origin, which the app answers itself.
     static func csp(siblings origin: CompanionHTMLSiblingOrigin?) -> String {
         guard let origin else { return csp }
         return csp.components(separatedBy: "; ").map { directive in
-            ["style-src ", "img-src ", "font-src ", "media-src "].contains(where: directive.hasPrefix) ? directive + " " + origin.value : directive
+            ["script-src ", "style-src ", "img-src ", "font-src ", "media-src "].contains(where: directive.hasPrefix) ? directive + " " + origin.value : directive
         }.joined(separator: "; ")
     }
     /// These are ordinary content rules, not a claim of OS-level denial for WebRTC.
@@ -37,7 +36,7 @@ nonisolated enum CompanionHTMLPreviewPolicy {
         }
         if let origin {
             rules.append(["trigger": ["url-filter": "^" + NSRegularExpression.escapedPattern(for: origin.folderURL),
-                                      "resource-type": ["image", "media", "font", "style-sheet"]], "action": ["type": "ignore-previous-rules"]])
+                                      "resource-type": ["image", "media", "font", "style-sheet", "script"]], "action": ["type": "ignore-previous-rules"]])
         }
         return String(decoding: try JSONSerialization.data(withJSONObject: rules), as: UTF8.self)
     }

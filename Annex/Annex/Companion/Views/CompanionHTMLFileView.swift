@@ -121,7 +121,7 @@ struct CompanionHTMLFileView: View {
                             Text("Remote content is blocked. Inline scripts and styles run in the preview sandbox.")
                                 .font(.caption).foregroundStyle(.secondary)
                             if siblings != nil {
-                                Text("Images, media and styles in this file's folder load from your computer.")
+                                Text("Scripts, styles, images, media, and fonts in this file's folder load from your computer.")
                                     .font(.caption).foregroundStyle(.secondary)
                             }
                             Text("Remote loading is unavailable in this version. Open full view to load remote libraries, fonts, images or data outside the preview sandbox.")

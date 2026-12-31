@@ -217,6 +217,40 @@ import Testing
         await #expect(throws: CompanionServiceError.self) { try await h.service.content(.file("source.swift"), target: h.target) }
     }
 
+    @Test func htmlSiblingWireKindsKeepTheirPayloadAndRefusalFlags() async throws {
+        let h = try await harness()
+        defer { h.stop() }
+        let source = "export const label = 'Montréal';"
+        let script = Data(source.utf8)
+        let font = Data([0x77, 0x4f, 0x46, 0x32])
+        await h.transport.setRead("chatContent", .object(["kind": .string("script"), "name": .string("module.mjs"),
+            "size": .integer(Int64(script.count)), "base64": .string(script.base64EncodedString()), "mimeType": .string("image/svg+xml")]))
+        let module = try await h.service.content(.file("module.mjs"), target: h.target)
+        #expect(module.kind == "script" && module.bytes == script && module.size == script.count)
+        #expect(module.mimeType == "text/javascript; charset=utf-8")
+
+        for kind in ["text", "script"] {
+            await h.transport.setRead("chatContent", .object(["kind": .string(kind), "name": .string("module.mjs"),
+                "text": .string(source), "truncated": .bool(true)]))
+            let truncated = try await h.service.content(.file("module.mjs"), target: h.target)
+            #expect(truncated.kind == kind && truncated.text == source && truncated.truncated)
+        }
+
+        let fullSource = String(repeating: " ", count: CompanionContent.maximumTextPreviewBytes + 1) + source
+        await h.transport.setRead("chatContent", .object(["kind": .string("script"), "name": .string("module.mjs"), "text": .string(fullSource)]))
+        let fullScript = try await h.service.content(.file("module.mjs"), target: h.target)
+        #expect(fullScript.text == fullSource && !fullScript.truncated)
+
+        await h.transport.setRead("chatContent", .object(["kind": .string("font"), "name": .string("report.woff2"),
+            "mimeType": .string("font/woff2"), "base64": .string(font.base64EncodedString()), "tooLarge": .bool(true)]))
+        let oversized = try await h.service.content(.file("report.woff2"), target: h.target)
+        #expect(oversized.kind == "font" && oversized.bytes == font && oversized.mimeType == "font/woff2" && oversized.tooLarge)
+
+        await h.transport.setRead("chatContent", .object(["kind": .string("script"), "name": .string("data.json"), "text": .string(source)]))
+        let mislabeled = try await h.service.content(.file("data.json"), target: h.target)
+        #expect(mislabeled.kind == "other" && mislabeled.text == nil)
+    }
+
     @Test func zipListingRequiresTheDeclaredVersionAndMatchingCaps() async throws {
         let caps: AnnexJSON = .object(["maxEntries": .integer(1000), "maxDirectoryEntries": .integer(10000), "maxNameBytes": .integer(1024), "maxCentralDirectoryBytes": .integer(4194304), "maxTotalUncompressedBytes": .integer(1073741824), "maxCompressionRatio": .integer(1000)])
         let payload: AnnexJSON = .object(["kind": .string("zip"), "name": .string("sample.zip"), "size": .integer(100), "entryCount": .integer(1), "truncated": .bool(false), "caps": caps,

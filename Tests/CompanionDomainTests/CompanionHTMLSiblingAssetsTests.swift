@@ -22,7 +22,7 @@ struct CompanionHTMLSiblingPathTests {
         "%00.png", "a%2500.png", "a%0Ab.png", "a%0D%0Ab.png", "a%7Fb.png", "C:/x.png", "C%3A/x.png", "C%253A%255Cx.png", "x.png:12", "a%FFb.png",
         "%252e%252e/100%25.png", "a%255c100%25.png", "document", "document?again", "document#section",
         // A combining mark after a separator hides it from Character comparisons.
-        "..%2F%CC%81x.png", "a/..%2F%CC%81/x.png", "a%5C%CC%81b.png"
+        "..%2F%CC%81x.png", "a/..%2F%CC%81/x.png", "a%5C%CC%81b.png", "scripts%2Fapp.js", "scripts%252Fapp.js", "%2564ocument"
     ])
     func testTraversalAbsoluteAndAmbiguousPathsAreRefused(_ relative: String) {
         #expect(path(relative) == nil)
@@ -77,17 +77,22 @@ struct CompanionHTMLSiblingPathTests {
 }
 
 struct CompanionHTMLSiblingPolicyTests {
-    @Test func testSiblingPolicyOnlyOpensPassiveDirectivesToTheExactOrigin() {
+    @Test func testSiblingPolicyOnlyOpensAssetDirectivesToTheExactOrigin() {
         let origin = CompanionHTMLSiblingOrigin()
         #expect(CompanionHTMLPreviewPolicy.csp(siblings: nil) == CompanionHTMLPreviewPolicy.csp)
         let before = CompanionHTMLPreviewPolicy.csp.components(separatedBy: "; ")
         let after = CompanionHTMLPreviewPolicy.csp(siblings: origin).components(separatedBy: "; ")
         #expect(before.count == after.count)
         for (old, new) in zip(before, after) {
-            let passive = ["style-src", "img-src", "font-src", "media-src"].contains(old.components(separatedBy: " ")[0])
-            #expect(new == (passive ? old + " " + origin.value : old))
+            let asset = ["script-src", "style-src", "img-src", "font-src", "media-src"].contains(old.components(separatedBy: " ")[0])
+            #expect(new == (asset ? old + " " + origin.value : old))
         }
-        #expect(after.contains("sandbox allow-scripts") && after.contains("script-src 'unsafe-inline'") && after.contains("connect-src 'none'"))
+        #expect(before.contains("script-src 'unsafe-inline'"))
+        #expect(after.contains("script-src 'unsafe-inline' " + origin.value))
+        for denied in ["default-src", "connect-src", "frame-src", "child-src", "worker-src", "object-src", "base-uri", "form-action"] {
+            #expect(after.contains("\(denied) 'none'"))
+        }
+        #expect(after.contains("sandbox allow-scripts"))
     }
 
     @Test func testSiblingRulesAddOneTypedExceptionAndDefaultsStayExact() throws {
@@ -99,7 +104,8 @@ struct CompanionHTMLSiblingPolicyTests {
         #expect(plain.count == 4 && open.count == 5)
         #expect(NSArray(array: Array(open.prefix(4))) == NSArray(array: plain))
         let trigger = try #require(open[4]["trigger"] as? [String: Any])
-        #expect(trigger["resource-type"] as? [String] == ["image", "media", "font", "style-sheet"])
+        #expect(trigger["resource-type"] as? [String] == ["image", "media", "font", "style-sheet", "script"])
+        #expect(!plain.contains { (($0["trigger"] as? [String: Any])?["resource-type"] as? [String])?.contains("script") == true })
         let pattern = try NSRegularExpression(pattern: #require(trigger["url-filter"] as? String))
         func matches(_ text: String) -> Bool { pattern.firstMatch(in: text, range: NSRange(text.startIndex..., in: text)) != nil }
         #expect(matches(origin.folderURL + "x.png"))
@@ -112,13 +118,15 @@ struct CompanionHTMLSiblingPolicyTests {
         try .init(.init(kind: kind, name: name, mimeType: type, bytes: text == nil ? Data([1, 2, 3]) : nil, text: text))
     }
 
-    @Test func testOnlyPassiveTypesBecomeAssets() throws {
+    @Test func testOnlyAllowedTypesBecomeAssets() throws {
         for (kind, name, type) in [("image", "a.png", "image/png"), ("image", "a.svg", "image/svg+xml"), ("video", "a.webm", "video/webm"),
                                    ("audio", "a.mp3", "audio/mpeg"), ("font", "a.woff2", "font/woff2")] {
             #expect(try asset(kind, name, type).mimeType == type)
         }
         #expect(try asset("text", "a.CSS", nil, text: "a{}").mimeType == "text/css; charset=utf-8")
-        for (kind, name, type, text) in [("text", "a.html", "text/html", "<p>"), ("text", "a.js", "application/javascript", "1"), ("text", "a.txt", "text/css", "x"),
+        for (kind, name, type, text) in [("text", "a.html", "text/html", "<p>"), ("text", "a.txt", "text/css", "x"),
+                                         ("text", "data.json", "text/javascript", "1"), ("text", ".env", nil, "x"), ("script", "a.txt", "text/javascript", "1"),
+                                         ("image", "module.js", "image/png", nil), ("other", "a.mjs", "application/javascript", nil), ("image", "a.html", "image/png", nil),
                                          ("text", "a.png", "image/png", "x"), ("image", "a.png", "text/html", nil), ("image", "a.png", nil, nil),
                                          ("video", "a.webm", "image/png\r\nX: y", nil), ("other", "a.png", "image/png", nil), ("pdf", "a.pdf", "application/pdf", nil)] as [(String, String, String?, String?)] {
             #expect(throws: CompanionHTMLSiblingError.refused) { try asset(kind, name, type, text: text) }
@@ -126,6 +134,33 @@ struct CompanionHTMLSiblingPolicyTests {
         for content in [CompanionContent(kind: "image", name: "a.png", mimeType: "image/png", bytes: Data([1]), tooLarge: true),
                         CompanionContent(kind: "text", name: "a.css", text: "a{}", truncated: true),
                         CompanionContent(kind: "image", name: "a.png", mimeType: "image/png", bytes: Data())] {
+            #expect(throws: CompanionHTMLSiblingError.refused) { try CompanionHTMLSiblingAsset(content) }
+        }
+    }
+
+    @Test func testScriptKindsDeliverCompleteUTF8WithCanonicalMIME() throws {
+        let source = "export const city = 'Montréal';"
+        let bytes = Data(source.utf8)
+        for content in [CompanionContent(kind: "text", name: "a.JS", mimeType: "text/plain", text: source),
+                        CompanionContent(kind: "script", name: "a.mjs", bytes: bytes),
+                        CompanionContent(kind: "script", name: "a.js", text: source)] {
+            let response = try CompanionHTMLSiblingAsset(content).response(range: "bytes=0-1")
+            #expect(response.status == 200 && response.body == bytes)
+            #expect(response.headers["Content-Range"] == nil)
+            #expect(response.headers["Content-Type"] == "text/javascript; charset=utf-8")
+            #expect(response.headers["X-Content-Type-Options"] == "nosniff")
+            #expect(response.headers["Access-Control-Allow-Origin"] == "*")
+            #expect(response.headers["Access-Control-Allow-Credentials"] == nil)
+        }
+        let limit = CompanionContent.maximumPreviewBytes
+        let maximum = Data(repeating: 0x20, count: limit)
+        #expect(try CompanionHTMLSiblingAsset(.init(kind: "script", name: "max.mjs", bytes: maximum)).bytes.count == limit)
+        for content in [CompanionContent(kind: "text", name: "a.js", text: source, truncated: true),
+                        CompanionContent(kind: "script", name: "a.mjs", bytes: bytes, tooLarge: true),
+                        CompanionContent(kind: "script", name: "a.mjs", size: limit + 1, bytes: bytes),
+                        CompanionContent(kind: "script", name: "a.mjs", bytes: maximum + Data([0x20])),
+                        CompanionContent(kind: "script", name: "a.mjs", bytes: Data([0xff, 0xfe])),
+                        CompanionContent(kind: "text", name: "a.js")] {
             #expect(throws: CompanionHTMLSiblingError.refused) { try CompanionHTMLSiblingAsset(content) }
         }
     }
@@ -157,6 +192,9 @@ struct CompanionHTMLSiblingPolicyTests {
             #expect(headers["X-Content-Type-Options"] == "nosniff" && headers["Referrer-Policy"] == "no-referrer" && headers["Cache-Control"] == "no-store")
             #expect(headers["Access-Control-Allow-Origin"] == nil)
         }
+        let font = try self.asset("font", "a.woff2", "font/woff2").response(range: nil)
+        #expect(font.headers["Content-Type"] == "font/woff2" && font.headers["Access-Control-Allow-Origin"] == "*")
+        #expect(font.headers["Access-Control-Allow-Credentials"] == nil)
     }
 }
 
@@ -167,6 +205,7 @@ struct CompanionHTMLSiblingPolicyTests {
     var held: [CheckedContinuation<Void, Never>] = []
     var hold = false
     var size = 10
+    var content: [String: CompanionContent] = [:]
     func add(_ name: String, real: String? = nil, kind: String = "image", size: Int? = 10) {
         let real = real ?? "/site/" + name
         links["/site/" + name] = .file(path: real, name: (real as NSString).lastPathComponent, kind: kind, size: size)
@@ -180,7 +219,7 @@ struct CompanionHTMLSiblingPolicyTests {
             guard case .file(let path, let name, let kind, _) = target else { throw CompanionHTMLSiblingError.refused }
             self.read.append(path)
             if self.hold { await withCheckedContinuation { self.held.append($0) } }
-            return .init(kind: kind, name: name, mimeType: "image/png", bytes: Data(repeating: 1, count: self.size))
+            return self.content[path] ?? .init(kind: kind, name: name, mimeType: "image/png", bytes: Data(repeating: 1, count: self.size))
         })
     }
 }
@@ -198,13 +237,16 @@ struct CompanionHTMLSiblingPolicyTests {
         desktop.add("escape.png", real: "/etc/secret.png")
         desktop.add("neighbour.png", real: "/site-private/x.png")
         desktop.add("self.png", real: "/site/index.html", kind: "text")
-        desktop.add("app.js", kind: "text"); desktop.add("notes.txt", kind: "text"); desktop.add("blob.bin", kind: "other")
+        desktop.add("escape.js", real: "/site-private/app.js", kind: "text")
+        desktop.add("aliased.mjs", real: "/site/data.txt", kind: "text")
+        desktop.add("module.js") // PNG bytes in a .js file.
+        desktop.add("notes.txt", kind: "text"); desktop.add("blob.bin", kind: "other")
         desktop.add("huge.png", size: CompanionContent.maximumPreviewBytes + 1)
         desktop.links["/site/folder"] = .directory(.init(path: "/site/folder", name: "folder", entries: [], truncated: false))
         desktop.links["/site/private"] = .notAllowed
         let loader = CompanionHTMLSiblingLoader(desktop.source)
         #expect(desktop.resolved.isEmpty, "A page that asks for nothing costs the desktop nothing")
-        for name in ["escape.png", "neighbour.png", "self.png", "app.js", "notes.txt", "blob.bin", "huge.png", "folder", "private", "missing.png"] {
+        for name in ["escape.png", "neighbour.png", "self.png", "escape.js", "aliased.mjs", "module.js", "notes.txt", "blob.bin", "huge.png", "folder", "private", "missing.png"] {
             guard case .failure(let error) = await load(loader, name) else { Issue.record("\(name) loaded"); continue }
             #expect(error as? CompanionHTMLSiblingError == .refused, "\(name)")
         }
@@ -212,6 +254,23 @@ struct CompanionHTMLSiblingPolicyTests {
         for name in ["ok.png", "inner.png"] { #expect((try? await load(loader, name).get()) != nil, "\(name)") }
         #expect(desktop.read == ["/site/ok.png", "/site/deep/real.png"], "Reads use the path that was checked")
         #expect(desktop.resolved.filter { $0 == "index.html" }.count == 1)
+    }
+
+    @Test func testReadRechecksScriptKindAndCompletenessAfterResolution() async throws {
+        let desktop = SiblingDesktop()
+        for name in ["app.js", "module.mjs", "changed.js", "short.js", "renamed.js"] { desktop.add(name, kind: "text") }
+        desktop.content["/site/app.js"] = .init(kind: "text", name: "app.js", text: "globalThis.loaded = true;")
+        desktop.content["/site/module.mjs"] = .init(kind: "script", name: "module.mjs", bytes: Data("export const n = 1;".utf8))
+        desktop.content["/site/changed.js"] = .init(kind: "image", name: "changed.js", mimeType: "image/png", bytes: Data([1]))
+        desktop.content["/site/short.js"] = .init(kind: "text", name: "short.js", text: "1", truncated: true)
+        desktop.content["/site/renamed.js"] = .init(kind: "text", name: "renamed.css", text: "1")
+        let loader = CompanionHTMLSiblingLoader(desktop.source)
+        for name in ["app.js", "module.mjs"] {
+            #expect(try await load(loader, name).get().mimeType == "text/javascript; charset=utf-8")
+        }
+        for name in ["changed.js", "short.js", "renamed.js"] {
+            await #expect(throws: CompanionHTMLSiblingError.refused) { try await load(loader, name).get() }
+        }
     }
 
     @Test func testReadsAreBoundedSharedAndCached() async {
