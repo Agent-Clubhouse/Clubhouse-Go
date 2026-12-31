@@ -484,7 +484,7 @@ import UniformTypeIdentifiers
     }
 
     #if canImport(Darwin)
-    @Test func pastedImageFileEnforcesExactMaximumInputBytesBoundary() throws {
+    @Test func pastedImageFileEnforcesExactMaximumInputBytesBoundary() async throws {
         let dir = FileManager.default.temporaryDirectory.appendingPathComponent("m8-paste-cap-\(UUID().uuidString)", isDirectory: true)
         try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
         defer { try? FileManager.default.removeItem(at: dir) }
@@ -500,13 +500,16 @@ import UniformTypeIdentifiers
 
         let maxBytes = Int64(CompanionImageProcessor.maximumInputBytes)
         let overURL = try makeSparseFile(named: "over.png", byteSize: maxBytes + 1)
-        #expect(CompanionPastedImages.content(ofFile: overURL) == .unreadable)
+        let over = CompanionPastedImages.content(ofFile: overURL)
+        #expect(over == .sourceTooLarge)
+        let batch = await CompanionPastedImages.attachments(from: [over], limits: Self.pasteLimits, remaining: 1)
+        #expect(batch.problem == CompanionImageProcessor.Failure.sourceTooLarge.localizedDescription)
 
         let exactURL = try makeSparseFile(named: "exact.png", byteSize: maxBytes)
         switch CompanionPastedImages.content(ofFile: exactURL) {
         case .image(let data):
             #expect(data.count == CompanionImageProcessor.maximumInputBytes)
-        case .notImage, .unreadable:
+        case .notImage, .unreadable, .sourceTooLarge:
             Issue.record("Expected exact maximumInputBytes image file to be readable")
         }
     }
