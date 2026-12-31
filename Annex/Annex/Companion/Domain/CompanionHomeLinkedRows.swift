@@ -13,21 +13,24 @@ struct CompanionHomeLinkedRows: Sendable, Equatable {
     init(entry: CompanionProjectEntry, finished: (CompanionProjectTarget) -> [CompanionFinishedRun]) {
         foldID = entry.orderKey
         let members = entry.members
-        let memberCounts = Dictionary(members.lazy.map { ($0.host.id, 1) }, uniquingKeysWith: +)
+        var memberCounts: [String: Int] = [:]
+        for member in members { memberCounts[member.host.id, default: 0] += 1 }
         var labels: [CompanionProjectTarget: String] = [:]
+        if memberCounts.count < members.count {
+            for member in members where memberCounts[member.host.id, default: 0] > 1 && labels[member.id] == nil {
+                labels[member.id] = member.projectLabel
+            }
+        }
+        projectOriginLabels = labels
+
         var runs: [CompanionFinishedRun] = []
         var projects: [CompanionProjectTarget] = []
         var seen: Set<CompanionTarget> = []
-        for member in members {
-            if memberCounts[member.host.id, default: 0] > 1, labels[member.id] == nil {
-                labels[member.id] = member.projectLabel
-            }
-            guard member.host.showsCurrentWork else { continue }
+        for member in members where member.host.showsCurrentWork {
             let before = runs.count
             for run in finished(member.id) where seen.insert(run.target).inserted { runs.append(run) }
             if runs.count > before { projects.append(member.id) }
         }
-        projectOriginLabels = labels
         // Stable sorting keeps desktop order for ties.
         runs.sort { $0.completedAt > $1.completedAt }
         finishedRuns = runs

@@ -51,7 +51,7 @@ struct CompanionHomeLinkedRowsTests {
     }
 
     @Test func offlineCopiesKeepLabelsAndOnlyNewRunsContributeAProject() {
-        let host = CompanionHost(id: "studio", name: "Studio", endpoint: "", connection: .connected)
+        let host = CompanionHost(id: "studio", name: "Studio", endpoint: "", connection: .connected, projects: [])
         var offline = host
         offline.connection = .offline
         let members: [CompanionProjectMember] = [
