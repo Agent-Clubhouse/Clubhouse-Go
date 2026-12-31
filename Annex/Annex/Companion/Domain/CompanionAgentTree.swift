@@ -51,33 +51,37 @@ struct CompanionAgentTree: Sendable, Equatable {
             ordered = CompanionAgentOrdering.ordered(agents, sort: sort, lastActivity: lastActivity)
             if let held { ordered = CompanionListHold.apply(ordered, order: held, id: \.id) }
         }
-        let byID = Dictionary(ordered.indices.filter { !ordered[$0].isQuick }.map { (ordered[$0].id, $0) },
-                              uniquingKeysWith: { first, _ in first })
+        lazy var byID = Dictionary(ordered.indices.lazy.filter { !ordered[$0].isQuick }.map { (ordered[$0].id, $0) },
+                                   uniquingKeysWith: { first, _ in first })
         var parents = ordered.map { agent in
             agent.isQuick ? nil : agent.parentAgentID.flatMap {
                 byID[CompanionTarget(hostID: agent.id.hostID, projectID: agent.id.projectID, agentID: $0)]
             }
         }
-        // A functional graph has at most one cycle per walk. Mark every cycle member as a root,
-        // retaining incoming links (desktop x↔y, z→x becomes x→z and y).
-        var done = Array(repeating: false, count: ordered.count)
-        for start in ordered.indices where !done[start] {
-            var path: [Int] = [], position: [Int: Int] = [:]
+        // Each walk stamps the nodes it visits with its starting index. Seeing that stamp again
+        // means we entered a cycle. Remove only its parent links, keeping any incoming children.
+        var visitedFrom = Array(repeating: -1, count: ordered.count)
+        for start in ordered.indices where visitedFrom[start] == -1 {
             var cursor: Int? = start
-            while let index = cursor, !done[index], position[index] == nil {
-                position[index] = path.count; path.append(index); cursor = parents[index]
+            while let index = cursor, visitedFrom[index] == -1 {
+                visitedFrom[index] = start
+                cursor = parents[index]
             }
-            if let index = cursor, let loopStart = position[index] {
-                for member in path[loopStart...] { parents[member] = nil }
+            if var member = cursor, visitedFrom[member] == start {
+                while let next = parents[member] {
+                    parents[member] = nil
+                    member = next
+                }
             }
-            for index in path { done[index] = true }
         }
-        var children = Array(repeating: [Int](), count: ordered.count), roots: [Int] = []
+        var children = Array(repeating: [Int](), count: ordered.count)
+        var stack: [(index: Int, depth: Int)] = []
         for index in ordered.indices {
-            if let parent = parents[index] { children[parent].append(index) } else { roots.append(index) }
+            if let parent = parents[index] { children[parent].append(index) } else { stack.append((index, 0)) }
         }
+        stack.reverse()
         var preorder: [(index: Int, depth: Int)] = []
-        var stack = roots.reversed().map { (index: $0, depth: 0) }
+        preorder.reserveCapacity(ordered.count)
         while let item = stack.popLast() {
             preorder.append(item)
             for child in children[item.index].reversed() { stack.append((child, item.depth + 1)) }

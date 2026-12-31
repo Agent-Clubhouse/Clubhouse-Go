@@ -29,6 +29,17 @@ struct CompanionAgentTreeTests {
         #expect(result.active.map(\.agent.name) == ["orphan", "x", "z", "y", "self", "quick", "quick-child"])
         #expect(result.active.map(\.depth) == [0, 0, 1, 0, 0, 0, 0])
     }
+    @Test func aWalkEnteringACycleKeepsItsIncomingChainAndLaterSiblings() {
+        let result = tree([
+            treeAgent("leaf", parent: "branch", status: .approval), treeAgent("branch", parent: "a"),
+            treeAgent("a", parent: "b"), treeAgent("b", parent: "c"), treeAgent("c", parent: "a"),
+            treeAgent("sibling", parent: "a", status: .working), treeAgent("other", parent: "b")
+        ])
+        #expect(result.active.map(\.agent.name) == ["a", "branch", "leaf", "sibling", "b", "other", "c"])
+        #expect(result.active.map(\.depth) == [0, 1, 2, 1, 0, 1, 0])
+        #expect(result.active.first?.rollup == CompanionHelperRollup(count: 3, needs: 1, working: 1))
+    }
+
     @Test func sleepingFoldRequiresTheWholeSubtreeAndCountsHelpers() {
         let result = tree([treeAgent("lead", status: .sleeping), treeAgent("h1", parent: "lead", status: .working),
                            treeAgent("nap", status: .sleeping), treeAgent("nap-h", parent: "nap", status: .stopped),
