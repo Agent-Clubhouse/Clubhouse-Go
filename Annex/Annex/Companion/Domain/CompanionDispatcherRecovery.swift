@@ -11,7 +11,7 @@ struct CompanionDispatcherRecovery: Equatable {
     let unavailableReason: String?
 
     static let controllerUnavailable = "To restart the Dispatcher or see its history, use Clubhouse on that computer. Restarting isn't the same as stopping or starting a chat."
-    static let unknownReset = "Couldn't confirm the new chat. Check this Dispatcher on its computer before doing anything else. Refreshing won't resend it."
+    static let unknownReset = "Couldn't confirm the new chat. Check this Dispatcher on its computer before doing anything else. Refreshing or reopening won't resend it."
 }
 
 struct CompanionDispatcherChatPrompt: Equatable, Identifiable {

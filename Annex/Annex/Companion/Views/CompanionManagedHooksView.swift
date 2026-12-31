@@ -280,7 +280,7 @@ private struct CompanionManagedHookPlanSections: View {
                 CompanionManagedHookDigestRow(title: "SHA-256", digest: file.sha256)
                 switch file.content {
                 case .text(let text): CompanionManagedHookTextRows(title: "Contents", text: text)
-                case .binary: Text("Binary file, \(file.byteCount) bytes. Verified, but can't be shown as text.")
+                case .binary: Text("Binary file, \(file.byteCount) bytes. Digest verified; can't be shown as text.")
                 }
             } header: { Text(verbatim: file.shownPath).textCase(nil) }
         }

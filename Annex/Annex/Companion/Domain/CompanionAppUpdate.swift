@@ -10,7 +10,7 @@ nonisolated enum CompanionAppUpdateText {
     }
 
     static let restart = "Restart now interrupts the listed agents and stops any still busy; stopped agents don't resume. Restart when idle waits up to 30 minutes and never interrupts. Conversations resume, interrupted turns don't."
-    static let platform = "On Windows, ready doesn't mean downloaded: it downloads during install and may get a newer release than shown. On Linux, you may need to answer an install or password prompt on the computer."
+    static let platform = "On Windows, ready doesn't mean downloaded: it downloads during install and may get a newer release than shown. On Linux, you may need to answer an install or confirmation prompt on the computer."
     static let pairing = "Remembered computers reconnect after restart. Session-only pairings may need pairing again. A disconnect doesn't confirm the update installed."
     static func indicator(_ update: AnnexAppUpdate, desktop: String) -> String {
         let status = switch update.state {

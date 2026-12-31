@@ -109,7 +109,7 @@ private struct CompanionProviderV2Form: View {
                 if let error = flow.error { Section { Text(error).foregroundStyle(.red).accessibilityIdentifier("provider-flow-error") } }
                 if flow.blocksMutations {
                     Section {
-                        Text("This action is unconfirmed or needs review. Apply and Start stay locked, even after reconnecting. Matching settings don't prove what happened.")
+                        Text("This action is unconfirmed or needs review. Apply and Start stay locked, even after reopening or reconnecting. Matching settings don't prove what happened.")
                         Button("Review held result") { flow.reviewHeldResult() }
                             .accessibilityIdentifier("provider-review-held-result")
                         Text("Reviewing sends nothing. Check the computer; this device won't resend the action.")
