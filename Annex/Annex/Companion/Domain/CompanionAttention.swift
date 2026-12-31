@@ -247,12 +247,34 @@ enum CompanionTimelineRow: Identifiable, Sendable, Equatable {
         case .routed(let message, let index): "routed:\(message.id):\(index)"
         }
     }
+
+    /// A plain message bookmark can only belong to a message. Strip its prefix once per scan.
+    /// A "#" may belong to the ID itself or introduce a slice, so keep the full matching rules there.
+    static func lastIndex(of entryID: String, in rows: [Self]) -> Int? {
+        let prefix = CompanionTimelineItem.messagePrefix.utf8
+        if entryID.utf8.starts(with: prefix), !entryID.utf8.contains(UInt8(ascii: "#")) {
+            let id = String(decoding: entryID.utf8.dropFirst(prefix.count), as: UTF8.self)
+            return rows.lastIndex { row in
+                guard case .item(.message(let message)) = row else { return false }
+                return message.id == id
+            }
+        }
+        return rows.lastIndex { $0.contains(entryID: entryID) }
+    }
+
     func contains(entryID: String) -> Bool {
-        if id == entryID { return true }
-        if case .desktopQuestions(let group) = self { return group.contains(entryID: entryID) }
-        if case .item(.message(let message)) = self, message.role != .user, entryID.hasPrefix(id + "#") { return true }
-        if case .activity(let parts) = self { return parts.contains { "activity:\($0.id)" == entryID } }
-        return false
+        switch self {
+        case .item(.message(let message)):
+            let messageID = id
+            return messageID == entryID || (message.role != .user && entryID.hasPrefix(messageID + "#"))
+        case .activity(let parts) where !parts.isEmpty:
+            guard entryID.hasPrefix("activity:") else { return false }
+            return parts.contains { "activity:\($0.id)" == entryID }
+        case .desktopQuestions(let group):
+            return group.contains(entryID: entryID)
+        default:
+            return id == entryID
+        }
     }
 
     /// Preserves raw UTF-8 file-target distinctions for tools, tool groups, activities, and messages (#1229).

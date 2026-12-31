@@ -385,8 +385,8 @@ struct CompanionTimelineWindow: Equatable, Sendable {
 
     /// The entry "Show in chat" goes to. Rows are matched by identity, so only the target row is parsed (#831).
     static func jumpEntryID(for itemID: String, in rows: [CompanionTimelineRow]) -> String? {
-        guard let row = rows.last(where: { $0.contains(entryID: itemID) }) else { return nil }
-        return CompanionTimelineEntry.jumpTarget(for: itemID, in: CompanionTimelineEntry.entries(for: row))?.id
+        guard let index = CompanionTimelineRow.lastIndex(of: itemID, in: rows) else { return nil }
+        return CompanionTimelineEntry.jumpTarget(for: itemID, in: CompanionTimelineEntry.entries(for: rows[index]))?.id
     }
 
     /// A paused opening starts at its canonical saved entry. Older rows are not prepared until requested.
@@ -394,7 +394,7 @@ struct CompanionTimelineWindow: Equatable, Sendable {
     /// `limit` stops preparing once that many entries are in; a whole reply still crosses that edge intact.
     init?(rows: [CompanionTimelineRow], startingAt entryID: String, limit: Int = .max, deferred: CompanionDeferredMarkdown.Presentation? = nil, intent: CompanionStreamRenderIntent? = nil) {
         let result: Self? = AnnexTelemetry.shared.measurePerformance(.timelineBuild, messageCount: rows.count) {
-            guard let rowIndex = rows.lastIndex(where: { $0.contains(entryID: entryID) }) else { return nil }
+            guard let rowIndex = CompanionTimelineRow.lastIndex(of: entryID, in: rows) else { return nil }
             let firstGroup = CompanionTimelineEntry.entries(for: rows[rowIndex], deferred: deferred, intent: intent)
             guard let canonical = CompanionTimelineEntry.jumpTarget(for: entryID, in: firstGroup),
                   let entryIndex = firstGroup.firstIndex(where: { $0.id == canonical.id }) else { return nil }
@@ -417,7 +417,7 @@ struct CompanionTimelineWindow: Equatable, Sendable {
 
     /// Explicit user expansion only. Include the first reply's earlier slices and at least one page of entries.
     static func precedingStart(in rows: [CompanionTimelineRow], before entryID: String, count: Int = pageSize) -> String? {
-        guard var rowIndex = rows.lastIndex(where: { $0.contains(entryID: entryID) }) else { return nil }
+        guard var rowIndex = CompanionTimelineRow.lastIndex(of: entryID, in: rows) else { return nil }
         let group = CompanionTimelineEntry.entries(for: rows[rowIndex])
         guard let canonical = CompanionTimelineEntry.jumpTarget(for: entryID, in: group),
               let entryIndex = group.firstIndex(where: { $0.id == canonical.id }) else { return nil }
@@ -455,10 +455,10 @@ struct CompanionTimelineWindow: Equatable, Sendable {
             var fallback = (remaining: remaining, count: 0)
             // Locate identity without preparing Markdown for history that cannot contain the bookmark.
             let retainedRow = entryID.flatMap { entryID in
-                rows.lastIndex { $0.contains(entryID: entryID) }
+                CompanionTimelineRow.lastIndex(of: entryID, in: rows)
             }
             let fallbackRow = fallbackRetaining.flatMap { entryID in
-                rows.lastIndex { $0.contains(entryID: entryID) }
+                CompanionTimelineRow.lastIndex(of: entryID, in: rows)
             }
             var exceededCap = false
             while remaining > 0 {

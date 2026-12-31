@@ -319,6 +319,27 @@ import Testing
         #expect(zero.hiddenCount == 3 && zero.preparedRowCount == 1)
     }
 
+    @Test func bookmarkLookupKeepsTheNewestMatchAndAllowsHashesInsideIDs() {
+        func message(_ id: String, user: Bool = false) -> CompanionTimelineRow {
+            .item(.message(.init(id: id, role: user ? .user : .assistant, text: "Body")))
+        }
+        let rows: [CompanionTimelineRow] = [
+            message("café"), message("cafe\u{301}", user: true), message("\u{301}mark"),
+            message("x#1", user: true), message("x"), message("user", user: true),
+            .activity([]), .activity([.empty(.init(id: "x", role: .assistant, text: "")),
+                                      .empty(.init(id: "later", role: .assistant, text: ""))])
+        ]
+        func last(_ id: String) -> Int? { CompanionTimelineRow.lastIndex(of: id, in: rows) }
+        #expect(last("message:café") == 1)
+        #expect(last("message:café#2") == 0)
+        #expect(last("message:\u{301}mark") == 2)
+        #expect(last("message:x#1") == 4)
+        #expect(last("message:user#1") == nil)
+        #expect(last("activity:") == 6)
+        #expect(last("activity:message:later") == 7)
+        #expect(last("message:later") == nil)
+    }
+
     @Test func hiddenHistoryIsNotExpandedIntoEntries() {
         let rows = (1...5_000).map { CompanionTimelineRow.item(.message(.init(id: "m\($0)", role: .assistant, text: "Reply \($0)"))) }
         let window = CompanionTimelineWindow(rows: rows, limit: 150)
