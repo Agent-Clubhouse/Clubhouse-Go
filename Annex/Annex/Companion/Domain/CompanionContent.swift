@@ -10,6 +10,41 @@ nonisolated enum CompanionContentReference: Hashable, Sendable, Identifiable {
     case localImage(String)
     var id: String { switch self { case .image(let v): "image:" + v; case .file(let v): "file:" + v; case .link(let v): "link:" + v; case .localImage(let v): "local-image:" + v } }
     var label: String { switch self { case .image, .localImage: "View image"; case .file(let p), .link(let p): p } }
+
+    /// Display-only parts. The original label and byte-exact ID still identify what to open.
+    var displayPath: (title: String, directory: String?) {
+        let rawPath: String
+        var decodeEscapes: Bool
+        switch self {
+        case .image, .localImage: return (label, nil)
+        case .file(let path): rawPath = path; decodeEscapes = false
+        case .link(let path): rawPath = path; decodeEscapes = true
+        }
+
+        var path = rawPath[...]
+        if path.prefix(7).lowercased() == "file://" {
+            path = path.dropFirst(7)
+            if path.prefix(10).lowercased() == "localhost/" || path.lowercased() == "localhost" {
+                path = path.dropFirst(9)
+            }
+            decodeEscapes = true
+        }
+        if decodeEscapes, let decoded = path.removingPercentEncoding { path = decoded[...] }
+
+        let isFolder = path.last == "/" || path.last == "\\"
+        let parts = path.split { $0 == "/" || $0 == "\\" }
+        guard let name = parts.last else { return (isFolder ? "/" : "File", nil) }
+        var parents = parts.dropLast()
+        if path.hasPrefix("/Users/"), parents.count >= 2 {
+            parents = parents.dropFirst(2)
+        } else if parents.first == "." {
+            parents = parents.dropFirst()
+        }
+        let tail = parents.suffix(2).joined(separator: "/")
+        let directory = parents.count > 2 ? "…/" + tail : tail
+        return (String(name) + (isFolder ? "/" : ""), directory.isEmpty ? nil : directory)
+    }
+
     static func validMediaReference(_ value: String) -> Bool {
         let parts = value.split(separator: ".", omittingEmptySubsequences: false)
         return parts.count == 2 && parts[0].count == 64 && parts[0].allSatisfy { $0.isASCII && ($0.isNumber || ("a"..."f").contains(String($0))) }

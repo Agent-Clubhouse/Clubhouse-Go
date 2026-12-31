@@ -53,6 +53,8 @@ struct CompanionContentChip: View {
     /// (e.g. NFC vs NFD) invalidate SwiftUI's field diff and chip task identity (#1229).
     private let rawReference: CompanionRawPath
     @Environment(\.colorScheme) private var colorScheme
+    @Environment(\.dynamicTypeSize) private var dynamicTypeSize
+    @Environment(\.companionPalette) private var palette
     @Environment(\.companionEntryViewportVisibility) private var entryViewportVisibility
     @Environment(\.companionSettledLayoutInvalidator) private var settledLayoutInvalidator
     init(reference: CompanionContentReference, presenter: CompanionContentPresenter, confirmed: [CompanionContentReference] = []) {
@@ -103,6 +105,14 @@ struct CompanionContentChip: View {
         return presenter.cachedHTMLThumbnail(reference, colorScheme == .dark)
     }
     private var detail: CompanionContentChipDetails? { presenter.rawDetails[rawReference] }
+    private var fileSymbol: String {
+        switch CompanionContentChipDetails.type(for: reference) {
+        case "DB", "SQLITE", "SQLITE3": "cylinder.split.1x2"
+        case "HTML", "HTM": "doc.richtext"
+        case "Image", "PNG", "JPG", "JPEG", "GIF", "WEBP", "SVG", "HEIC", "TIFF", "BMP": "photo"
+        default: "doc.text"
+        }
+    }
     /// The chip's thumbnail is deliberately still; an animated GIF says so in its label (#1031).
     static func accessibilityLabel(reference: CompanionContentReference, detail: CompanionContentChipDetails?, htmlPreview: Bool) -> String {
         if htmlPreview { return "Preview of \(reference.label)" }
@@ -132,6 +142,66 @@ struct CompanionContentChip: View {
         CompanionContentChipProbe.record?(reference, open, loadDetails)
     }
     #endif
+
+    private func thumbnail(_ html: Data?) -> some View {
+        let shape = RoundedRectangle(cornerRadius: 10, style: .continuous)
+        // Match the renderer's 390 × 640 viewport at a 160 pt display height.
+        let size = html == nil ? CGSize(width: 48, height: 48) : CGSize(width: 97.5, height: 160)
+        return Group {
+            if let bytes = html ?? detail?.thumbnail, let image = UIImage(data: bytes) {
+                Group {
+                    if html != nil {
+                        Image(uiImage: image).resizable().scaledToFit()
+                    } else {
+                        Image(uiImage: image).resizable().scaledToFill()
+                    }
+                }
+                .frame(width: size.width, height: size.height)
+                .clipped()
+                .accessibilityIdentifier("companion-content-thumbnail")
+            } else {
+                Image(systemName: fileSymbol)
+                    .font(.system(size: 20))
+                    .foregroundStyle(Color(palette.secondaryLabel))
+                    .frame(width: 48, height: 48)
+            }
+        }
+        .background(Color(palette.fill))
+        .clipShape(shape)
+        .overlay { shape.strokeBorder(Color(palette.separator), lineWidth: 0.5) }
+        .accessibilityHidden(true)
+    }
+
+    private func cardLabel(html: Data?, type: String, status: String) -> some View {
+        let path = reference.displayPath
+        let accessible = dynamicTypeSize.isAccessibilitySize
+        let layout = accessible && html != nil
+            ? AnyLayout(VStackLayout(alignment: .leading, spacing: 8))
+            : AnyLayout(HStackLayout(spacing: 10))
+        return layout {
+            thumbnail(html)
+            VStack(alignment: .leading, spacing: 3) {
+                Text(path.title)
+                    .font(.subheadline.weight(.semibold))
+                    .foregroundStyle(Color(palette.label))
+                    .lineLimit(accessible ? nil : 2)
+                    .truncationMode(.middle)
+                if let directory = path.directory {
+                    Text(directory).lineLimit(accessible ? nil : 1).truncationMode(.head)
+                }
+                Text("\(type) · \(status)").lineLimit(accessible ? nil : 2)
+                if html != nil { Text(presenter.computerName) }
+            }
+            .font(.caption)
+            .foregroundStyle(Color(palette.secondaryLabel))
+            .fixedSize(horizontal: false, vertical: true)
+        }
+        .padding(.horizontal, 10)
+        .padding(.vertical, 8)
+        .frame(minHeight: 44)
+        .frame(maxWidth: .infinity, alignment: .leading)
+    }
+
     var body: some View {
         #if DEBUG
         recordChipProbe()
@@ -140,40 +210,33 @@ struct CompanionContentChip: View {
         let currentThumbnail = displayedHTMLThumbnail
         let loadingDetails = isLoadingDetails
         let identity = thumbnailIdentity
+        let type = detail?.type ?? CompanionContentChipDetails.type(for: reference)
+        let status = detail?.status ?? "Size not loaded"
         return HStack(spacing: 8) {
             Button(action: open) {
-                HStack(spacing: 10) {
-                    if let bytes = currentThumbnail ?? detail?.thumbnail, let image = UIImage(data: bytes) {
-                        Image(uiImage: image).resizable().scaledToFit().frame(width: currentThumbnail == nil ? 48 : 120, height: currentThumbnail == nil ? 48 : 160)
-                            .accessibilityIdentifier("companion-content-thumbnail").accessibilityHidden(true)
-                    } else {
-                        Image(systemName: reference.id.hasPrefix("image:") ? "photo" : "doc.text")
-                            .frame(width: 48, height: 48).accessibilityHidden(true)
-                    }
-                    VStack(alignment: .leading, spacing: 4) {
-                        Text(reference.label).font(.subheadline).lineLimit(2)
-                        Text("\(detail?.type ?? CompanionContentChipDetails.type(for: reference)) • \(detail?.status ?? "Size not loaded")")
-                            .font(.caption).foregroundStyle(.secondary).lineLimit(2, reservesSpace: true)
-                        if currentThumbnail != nil { Text(presenter.computerName).font(.caption).foregroundStyle(.secondary) }
-                    }
-                }.frame(minHeight: 44).frame(maxWidth: .infinity, alignment: .leading)
+                cardLabel(html: currentThumbnail, type: type, status: status)
             }
-            .buttonStyle(.bordered)
+            .buttonStyle(CompanionContentCardButtonStyle(palette: palette))
             .accessibilityLabel(Self.accessibilityLabel(reference: reference, detail: detail, htmlPreview: currentThumbnail != nil))
-            .accessibilityValue("\(detail?.type ?? CompanionContentChipDetails.type(for: reference)), \(detail?.status ?? "Size not loaded")")
+            .accessibilityValue("\(type), \(status)")
             .accessibilityHint("Opens the shared file preview")
             .accessibilityIdentifier("companion-content-link")
             if detail == nil && !isHTML {
                 Button(action: triggerLoadDetails) {
                     Group {
                         if loadingDetails { ProgressView() } else { Image(systemName: "arrow.down.circle") }
-                    }.companionDuoHitTarget()
+                    }
+                    .font(.system(size: 20))
+                    .foregroundStyle(Color(palette.tint))
+                    .frame(width: 44, height: 44)
+                    .companionDuoHitTarget()
                 }
-                .frame(minWidth: 44, minHeight: 44).disabled(loadingDetails)
+                .buttonStyle(CompanionContentCardButtonStyle(palette: palette))
+                .disabled(loadingDetails)
                 .accessibilityLabel("Load details for \(reference.label)")
                 .accessibilityHint("Fetches a bounded preview from your computer for size and thumbnail")
                 .accessibilityIdentifier("companion-content-details")
-            } else if !isHTML { Color.clear.frame(width: 44, height: 44).accessibilityHidden(true) }
+            }
         }
         .modifier(CompanionChipScrollVisibilityFallback(
             enabled: isHTML && entryViewportVisibility == nil,
@@ -190,7 +253,7 @@ struct CompanionContentChip: View {
             // This mounted chip still owns valid bytes even if the shared bounded cache evicted them.
             if htmlIdentity == identity, htmlThumbnail != nil { return }
             let dark = colorScheme == .dark
-            // Seed from cache immediately before awaiting so promoted chips never drop 120x160 -> 48x48 (Refs #1313).
+            // Seed from cache immediately before awaiting so promoted chips retain the 160 pt thumbnail (Refs #1313).
             if let cached = presenter.cachedHTMLThumbnail(reference, dark) {
                 htmlIdentity = identity
                 htmlThumbnail = cached
@@ -222,6 +285,23 @@ struct CompanionContentChip: View {
             loading = false; requested = false
             settledLayoutInvalidator?.invalidate()
         }
+    }
+}
+
+private struct CompanionContentCardButtonStyle: ButtonStyle {
+    let palette: CompanionPalette
+
+    func makeBody(configuration: Configuration) -> some View {
+        let cardShape = RoundedRectangle(cornerRadius: 14, style: .continuous)
+        configuration.label
+            .background(Color(palette.card))
+            .overlay {
+                cardShape.fill(Color(palette.label).opacity(configuration.isPressed ? 0.08 : 0))
+                    .allowsHitTesting(false)
+            }
+            .clipShape(cardShape)
+            .overlay { cardShape.strokeBorder(Color(palette.separator), lineWidth: 0.5).allowsHitTesting(false) }
+            .contentShape(cardShape)
     }
 }
 
