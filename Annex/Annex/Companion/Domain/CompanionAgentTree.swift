@@ -108,16 +108,17 @@ struct CompanionAgentTree: Sendable, Equatable {
     static func parentLines(hosts: [CompanionHost], includingLocal: Bool = false) -> [CompanionTarget: String] {
         var lines: [CompanionTarget: String] = [:]
         for host in hosts {
-            let parents = Dictionary(host.projects.flatMap { project in
-                project.agents.map { ($0.id.agentID, (agent: $0, project: project)) }
+            // Only a helper needs this host's index. Keep the first parent's display fields, including quick agents.
+            lazy var parents = Dictionary(host.projects.lazy.flatMap { project in
+                project.agents.lazy.map { ($0.id.agentID, (name: $0.name, projectID: project.id, projectName: project.name)) }
             }, uniquingKeysWith: { first, _ in first })
             for project in host.projects {
                 for helper in project.agents where !helper.isQuick {
                     guard let id = helper.parentAgentID, let parent = parents[id] else { continue }
-                    if parent.project.id != project.id {
-                        lines[helper.id] = "Helper of \(parent.agent.name) in \(parent.project.name)"
+                    if parent.projectID != project.id {
+                        lines[helper.id] = "Helper of \(parent.name) in \(parent.projectName)"
                     } else if includingLocal {
-                        lines[helper.id] = "Helper of \(parent.agent.name)"
+                        lines[helper.id] = "Helper of \(parent.name)"
                     }
                 }
             }
