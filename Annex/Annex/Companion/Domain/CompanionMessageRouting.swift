@@ -132,22 +132,31 @@ struct CompanionSenderResolver: Sendable, Equatable {
     private var remote: [String: CompanionSenderIdentity] = [:]
     private var machineNames: [String: String] = [:]
     init(agents: [CompanionAgent]) {
-        let identities = agents.map { CompanionSenderIdentity(agent: $0) }
-        for identity in identities { byID[identity.id] = identity }
-        for (name, matches) in Dictionary(grouping: identities, by: \.name) where matches.count == 1 { uniqueNames[name] = matches[0] }
+        self.init(local: agents.map { CompanionSenderIdentity(agent: $0) })
     }
-    /// The chat's own desktop, and the phone's other desktops for senders on other machines.
+    private init(local: [CompanionSenderIdentity]) {
+        // IDs keep the last match. A name resolves only if it occurs exactly once.
+        var ambiguous: Set<String> = []
+        for identity in local {
+            byID[identity.id] = identity
+            if uniqueNames.updateValue(identity, forKey: identity.name) != nil {
+                ambiguous.insert(identity.name)
+            }
+        }
+        for name in ambiguous { uniqueNames.removeValue(forKey: name) }
+    }
     init(host: CompanionHost?, hosts: [CompanionHost]) {
-        self.init(agents: host?.allAgents ?? [])
-        guard let host else { return }
-        hostID = host.id.lowercased()
-        for other in hosts where other.id.lowercased() != hostID {
-            let machine = other.id.lowercased()
-            machineNames[machine] = other.name
-            for agent in other.allAgents {
-                var identity = CompanionSenderIdentity(agent: agent)
-                identity.id = AnnexAgentAddress(agentID: agent.id.agentID, machine: machine).formatted
-                identity.name = Self.name(agent.displayName, on: other.name)
+        self.init(directory: host.map { CompanionSenderDirectoryFingerprint(host: $0, hosts: hosts) })
+    }
+    init(directory: CompanionSenderDirectoryFingerprint?) {
+        self.init(local: directory?.localAgents ?? [])
+        guard let directory else { return }
+        hostID = directory.hostID
+        for other in directory.remoteHosts {
+            machineNames[other.hostID] = other.hostName
+            for var identity in other.agents {
+                identity.id = AnnexAgentAddress(agentID: identity.id, machine: other.hostID).formatted
+                identity.name = Self.name(identity.name, on: other.hostName)
                 remote[identity.id] = identity
             }
         }

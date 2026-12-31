@@ -71,7 +71,7 @@ nonisolated struct CompanionNeedsYouBannerAgent: Identifiable, Equatable, Sendab
 /// Lightweight identity-only fingerprint for `CompanionSenderResolver`.
 /// Excludes status, subtitle, activity, and capabilities so bystander status ticks skip rebuilding
 /// the 84-agent sender dictionaries altogether.
-private nonisolated struct CompanionSenderDirectoryFingerprint: Equatable, Sendable {
+struct CompanionSenderDirectoryFingerprint: Equatable, Sendable {
     struct RemoteHost: Equatable, Sendable {
         var hostID: String
         var hostName: String
@@ -85,16 +85,23 @@ private nonisolated struct CompanionSenderDirectoryFingerprint: Equatable, Senda
     init(host: CompanionHost, hosts: [CompanionHost]) {
         let ownID = host.id.lowercased()
         hostID = ownID
-        localAgents = host.allAgents.map(CompanionSenderIdentity.init(agent:))
-        var remotes: [RemoteHost] = []
-        for other in hosts where other.id.lowercased() != ownID {
-            remotes.append(RemoteHost(
-                hostID: other.id.lowercased(),
-                hostName: other.name,
-                agents: other.allAgents.map(CompanionSenderIdentity.init(agent:))
-            ))
+        localAgents = Self.identities(host)
+        remoteHosts = hosts.compactMap { other in
+            let id = other.id.lowercased()
+            guard id != ownID else { return nil }
+            return RemoteHost(hostID: id, hostName: other.name, agents: Self.identities(other))
         }
-        remoteHosts = remotes
+    }
+
+    // Project straight to the visible fields without copying every full agent into a temporary list.
+    private static func identities(_ host: CompanionHost) -> [CompanionSenderIdentity] {
+        var result: [CompanionSenderIdentity] = []
+        result.reserveCapacity(host.projects.reduce(1) { $0 + $1.agents.count })
+        for project in host.projects {
+            for agent in project.agents { result.append(.init(agent: agent)) }
+        }
+        if let dispatcher = host.dispatcherAgent { result.append(.init(agent: dispatcher)) }
+        return result
     }
 }
 
@@ -124,8 +131,9 @@ private nonisolated struct CompanionSenderDirectoryFingerprint: Equatable, Senda
         projectNames = Self.makeProjectNames(host, catalog: catalog)
         dispatcherVoiceCallActive = host?.dispatcher?.voiceCallActive == true
         storedDispatcherSettings = host?.dispatcherSettings
-        senderDirectoryFingerprint = host.map { CompanionSenderDirectoryFingerprint(host: $0, hosts: allHosts) }
-        senderResolver = CompanionSenderResolver(host: host, hosts: allHosts)
+        let directory = host.map { CompanionSenderDirectoryFingerprint(host: $0, hosts: allHosts) }
+        senderDirectoryFingerprint = directory
+        senderResolver = CompanionSenderResolver(directory: directory)
     }
 
     func update(host: CompanionHost?, allHosts: [CompanionHost], catalog: CompanionProjectCatalog) {
@@ -144,7 +152,7 @@ private nonisolated struct CompanionSenderDirectoryFingerprint: Equatable, Senda
         let nextFingerprint = host.map { CompanionSenderDirectoryFingerprint(host: $0, hosts: allHosts) }
         if senderDirectoryFingerprint != nextFingerprint {
             senderDirectoryFingerprint = nextFingerprint
-            let nextResolver = CompanionSenderResolver(host: host, hosts: allHosts)
+            let nextResolver = CompanionSenderResolver(directory: nextFingerprint)
             if senderResolver != nextResolver { senderResolver = nextResolver }
         }
     }

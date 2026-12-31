@@ -142,6 +142,17 @@ import ClubhouseTransport
         #expect(resolver.avatarIdentity(for: nil) == nil, "Clubhouse and unnamed parts have no avatar")
     }
 
+    @Test func lastIDWinsButRepeatedNamesStayAmbiguousAcrossProjects() {
+        let first = agent("a", name: "Café")
+        let last = agent("a", name: "Replacement", project: "second")
+        let resolver = CompanionSenderResolver(agents: [
+            first, agent("b", name: "Cafe\u{301}"), agent("c", name: "Café"), last
+        ])
+        #expect(resolver.resolve(.init(name: "Café")) == nil)
+        #expect(resolver.resolve(.init(agentID: "a", name: "Café")) == CompanionSenderIdentity(agent: last))
+        #expect(resolver.resolve(.init(name: "Replacement")) == CompanionSenderIdentity(agent: last))
+    }
+
     @Test func resolverEqualityIgnoresRuntimeStateAndInputOrder() {
         let first = agent("a", name: "A")
         let second = agent("b", name: "B")
