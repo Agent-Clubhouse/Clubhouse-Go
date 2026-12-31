@@ -97,7 +97,9 @@ import UIKit
         guard !rows.isEmpty else { return [] }
         let keys = collapsedAgentKeys
         guard !keys.isEmpty else { return [] }
-        return Set(rows.lazy.map(\.id).filter { keys.contains(Self.agentKey($0)) })
+        var collapsed: Set<CompanionTarget> = []
+        for row in rows where keys.contains(Self.agentKey(row.id)) { collapsed.insert(row.id) }
+        return collapsed
     }
     func toggleFold(_ key: String) {
         if !expandedFolds.insert(key).inserted { expandedFolds.remove(key) }
@@ -111,9 +113,11 @@ import UIKit
             // Only saved keys can go stale. Stop once all of this desktop's keys are accounted for.
             var missing = next.filter { $0.hasPrefix(prefix) }
             guard !missing.isEmpty else { continue }
-            for agent in host.projects.lazy.flatMap(\.agents) {
-                missing.remove(Self.agentKey(agent.id))
-                if missing.isEmpty { break }
+            catalog: for project in host.projects {
+                for agent in project.agents {
+                    missing.remove(Self.agentKey(agent.id))
+                    if missing.isEmpty { break catalog }
+                }
             }
             next.subtract(missing)
         }
