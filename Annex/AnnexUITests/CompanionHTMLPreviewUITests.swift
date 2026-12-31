@@ -123,6 +123,10 @@ import CryptoKit
         for (name, digest) in files {
             let chip = app.buttons.matching(identifier: "companion-content-link").matching(NSPredicate(format: "label == %@ OR label == %@", name, "Preview of " + name)).firstMatch
             XCTAssertTrue(chip.waitForExistence(timeout: 10)); XCTAssertTrue(revealChatChip(chip, in: app))
+            // Rendering can grow this card and move it out of the tap area during the first reveal.
+            let rendered = XCTNSPredicateExpectation(predicate: NSPredicate(format: "label == %@", "Preview of " + name), object: chip)
+            XCTAssertEqual(XCTWaiter.wait(for: [rendered], timeout: 15), .completed)
+            XCTAssertTrue(revealChatChip(chip, in: app))
             tapChatChip(chip, until: app.navigationBars[name], in: app)
             let headings = ["a-cdn-chart.html": "Quarterly chart", "b-web-font-image.html": "A page with a web font and an image", "c-inline-report.html": "Self-contained report", "d-agent-dashboard.html": "Operations dashboard"]
             XCTAssertTrue(app.webViews.firstMatch.staticTexts[headings[name]!].waitForExistence(timeout: 10))

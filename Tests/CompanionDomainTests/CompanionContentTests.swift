@@ -3,6 +3,34 @@ import Testing
 @testable import CompanionDomain
 @testable import ClubhouseTransport
 
+@Test(arguments: [
+    (CompanionContentReference.file("file:///Users/masonallen/source/wrapped-2026/reports/comps/index.html"),
+     "index.html", "…/reports/comps" as String?),
+    (.link("file://localhost/Users/masonallen/Reports/My%20report.html"), "My report.html", "Reports"),
+    (.file("FILE://LOCALHOST/Users/masonallen/report.html"), "report.html", nil),
+    (.file("file:///tmp/%E2%9C%93.html"), "✓.html", "tmp"),
+    (.file("file:///tmp/%FF%ZZ.html"), "%FF%ZZ.html", "tmp"),
+    (.file("/.config/clubhouse/session-store.db"), "session-store.db", ".config/clubhouse"),
+    (.file(#"C:\Users\river\reports\index.html"#), "index.html", "…/river/reports"),
+    (.link("file:///C:/work/reports/index.html#L10-L20"), "index.html#L10-L20", "…/work/reports"),
+    (.file(#"\\server\share\reports\"#), "reports/", "server/share"),
+    (.file("Sources/Companion/Conversation.swift:42"), "Conversation.swift:42", "Sources/Companion"),
+    (.link("./Sources/Conversation.swift#L10-L20"), "Conversation.swift#L10-L20", "Sources"),
+    (.file("c-inline-report.html"), "c-inline-report.html", nil),
+    (.file("literal%20filename.txt"), "literal%20filename.txt", nil),
+    (.file("/tmp/archive/"), "archive/", "tmp"),
+    (.file("/"), "/", nil),
+    (.file(""), "File", nil),
+    (.link("file://"), "File", nil),
+    (.image("remote.png"), "View image", nil),
+    (.localImage("local"), "View image", nil)
+])
+func contentChipDisplayPath(reference: CompanionContentReference, title: String, directory: String?) {
+    let display = reference.displayPath
+    #expect(display.title == title)
+    #expect(display.directory == directory)
+}
+
 @Test func manualEndpointSupportsIPHostnameIPv6AndExplicitHTTPS() throws {
     for address in ["192.168.1.20:4321", "https://192.168.1.20:4321/"] {
         let endpoint = try AnnexEndpoint.manual(address: address, port: "")
