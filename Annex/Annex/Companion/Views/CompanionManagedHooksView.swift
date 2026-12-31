@@ -37,7 +37,7 @@ struct CompanionManagedHooksView: View {
                         Task { await refresh() }
                     }
                 } footer: {
-                    Text("Hooks run on the computer only after you approve their complete plan. The computer also requires verified confinement for the provider.")
+                    Text("Hooks run only after you approve the full plan, and only if the computer can safely confine the provider.")
                 }
                 ForEach(hooks.statuses) { status in
                     statusSection(status)
@@ -280,7 +280,7 @@ private struct CompanionManagedHookPlanSections: View {
                 CompanionManagedHookDigestRow(title: "SHA-256", digest: file.sha256)
                 switch file.content {
                 case .text(let text): CompanionManagedHookTextRows(title: "Contents", text: text)
-                case .binary: Text("Binary file, \(file.byteCount) bytes. It can't be shown as text; its digest was verified.")
+                case .binary: Text("Binary file, \(file.byteCount) bytes. Verified, but can't be shown as text.")
                 }
             } header: { Text(verbatim: file.shownPath).textCase(nil) }
         }

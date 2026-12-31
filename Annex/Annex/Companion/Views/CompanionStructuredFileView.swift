@@ -74,8 +74,8 @@ struct CompanionStructuredFileView: View {
                     }.accessibilityIdentifier("companion-json-tree")
                 }
             } else if let csv {
-                if csv.limited { Text("Table rendering limit reached. Source contains the complete received preview.").font(.caption).foregroundStyle(.secondary) }
-                Text("Cells show up to 8 lines. Source preserves every received character.").font(.caption).foregroundStyle(.secondary)
+                if csv.limited { Text("Table limit reached. Source shows everything received.").font(.caption).foregroundStyle(.secondary) }
+                Text("Cells show up to 8 lines. Source shows the full text.").font(.caption).foregroundStyle(.secondary)
                 if csv.rows.isEmpty {
                     Text(csv.delimiter == .tab ? "Empty TSV" : "Empty CSV")
                     Spacer(minLength: 0)
@@ -138,7 +138,7 @@ struct CompanionStructuredFileView: View {
             jsonExpansionGeneration = 0
             // A partial JSON/CSV/TSV document can look valid by accident. Never describe its structure as complete.
             guard !(structured && content.truncated) else {
-                error = "Structured preview is unavailable for partial content. Use Source for the exact received text."
+                error = "Partial files can't be previewed. Use Source."
                 sourceMode = true; loading = false; return
             }
             let source = source, ext = ext, csvDelimiter = csvDelimiter

@@ -11,7 +11,7 @@ struct CompanionArchiveView: View {
         NavigationStack {
             List {
                 Section {
-                    Text("Browse saved conversations from this computer. Return to the live conversation to steer the agent.")
+                    Text("Saved conversations are read-only. Use the live chat to steer the agent.")
                         .font(.subheadline).foregroundStyle(.secondary)
                 }
                 if let message = store.agent(for: target)?.nativeSessionHistoryMessage {

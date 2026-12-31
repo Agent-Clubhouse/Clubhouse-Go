@@ -1060,7 +1060,7 @@ struct CompanionSettingsSheet: View {
                     }
                 }
             }
-        } message: { Text("This removes access from this device. Unsent messages and attachments for it are discarded. Computer trust remains until you disconnect this device in computer settings or stop Annex for a session-only pairing. Running agents are unaffected.") }
+        } message: { Text("Removes access here and discards unsent messages and attachments. The computer trusts this device until you disconnect it there (or stop Annex, for session-only pairing). Agents keep running.") }
         .confirmationDialog("End this session pairing?", isPresented: $hostToEnd.isPresent(), titleVisibility: .visible) {
             if let host = hostToEnd {
                 Button("End session pairing", role: .destructive) {
@@ -1074,7 +1074,7 @@ struct CompanionSettingsSheet: View {
                     }
                 }
             }
-        } message: { Text("This asks the computer to revoke this device's session access, then removes it here. Your agents keep running.") }
+        } message: { Text("Asks the computer to revoke this device's session, then removes it here. Agents keep running.") }
     }
 }
 

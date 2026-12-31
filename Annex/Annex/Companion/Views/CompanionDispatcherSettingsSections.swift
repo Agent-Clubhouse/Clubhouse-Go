@@ -318,7 +318,7 @@ struct CompanionDispatcherSettingsSections: View {
             if resetting { ProgressView().frame(maxWidth: .infinity) }
             CompanionNoticeLabel.at(.dispatcherReset(hostID: hostID), in: store, style: .outcome, identifier: "dispatcher-reset-notice")
         } header: { Text("Start over") } footer: {
-            Text("Clear chat starts its conversation over; it keeps its memory. Forget everything clears its memory and can’t be undone; its chat stays. Each asks first.")
+            Text("Clear chat keeps its memory. Forget everything erases memory, keeps the chat, and can’t be undone. Each asks first.")
         }
         // On the section with the buttons: a Form doesn't keep sections scrolled out of view, nor what they present.
         .alert(prompt?.title ?? "", isPresented: Binding(get: { prompt != nil }, set: { if !$0 { store.cancelDispatcherReset() } }),

@@ -118,7 +118,7 @@ struct CompanionVoiceSettingsSection: View {
         } header: {
             Text("Voice")
         } footer: {
-            Text("Talk with your Dispatcher by voice. Calls start from the waveform button beside Send. The microphone is used only during a call. Your computer keeps the voice service key and starts each call; audio goes from this device straight to the voice service. Approvals still need a tap.")
+            Text("Tap the waveform beside Send to talk with your Dispatcher. The mic is on only during calls; audio goes from this device straight to the voice service. Your computer keeps the key. Approvals still need a tap.")
         }
     }
 }

@@ -41,7 +41,7 @@ struct CompanionHelperParetoChartView: View {
             } header: {
                 Text("Cost and \(dataset.metricLabel.lowercased())")
             } footer: {
-                Text("Compares \(computerName) with benchmarks saved in this app on \(catalog.asOf). They’re advisory and don’t affect what Auto picks.")
+                Text("Compares \(computerName) with benchmarks from \(catalog.asOf). They don’t affect what Auto picks.")
             }
             if let selected { inspection(selected, in: view) }
             Section {

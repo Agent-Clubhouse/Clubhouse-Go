@@ -29,9 +29,9 @@ struct CompanionDiagnosticsView: View {
                         Text(mode.label).tag(mode)
                     }
                 }.accessibilityIdentifier("diagnostics.capture")
-                caption("Off by default. This session stops on app restart; Always remembers collection on future launches. Both keep only bounded traces in memory. No messages, addresses, paths, credentials or screenshots. Off clears traces. Collection also sends random W3C trace IDs to your paired computer for correlation, never to a collector automatically.")
+                caption("Off by default. This session ends when the app restarts; Always stays on. Traces stay in memory, without messages, addresses, paths, credentials or screenshots. Off clears them. Capture also sends random trace IDs to your paired computer, never automatically to a collector.")
                 if AnnexTelemetry.shared.capturesForEnrollment {
-                    caption("You're enrolled in developer feedback, so these diagnostics are also captured, with random trace IDs sent to your paired computer, and sent to the developer as telemetry, even with Capture off. Clearing enrollment in Settings stops it.")
+                    caption("Because you're enrolled in developer feedback, these diagnostics are captured and sent to the developer even with Capture off. Random trace IDs also go to your paired computer. Clear enrollment in Settings to stop.")
                         .accessibilityIdentifier("diagnostics.enrollment-capture")
                 }
             }
@@ -39,10 +39,10 @@ struct CompanionDiagnosticsView: View {
                 Label(settings.remoteEnabled ? (settings.mode == .off ? "Collector paused (capture off)" : "Collector export enabled") : "Remote export disabled", systemImage: settings.remoteEnabled ? "network" : "network.slash")
                 if let exportHealth {
                     Text("Collector accepted: \(exportHealth.delivered) · dropped: \(exportHealth.dropped) · latest result: \(exportHealth.failure.rawValue)").font(.caption)
-                    caption("Acceptance does not prove downstream ingestion. Refresh to update; counts are process-local.")
+                    caption("Accepted doesn't guarantee it arrived downstream. Counts reset when the app restarts.")
                 }
                 NavigationLink("Tracing destination") { CompanionTelemetryDestinationView() }
-                caption("A tracing collector is separate from developer feedback. Collection alone does not enable sharing. You can also review a sanitized JSON snapshot before sharing it yourself.")
+                caption("The collector is separate from developer feedback. Capture alone doesn't send to it. You can also review a sanitized JSON snapshot and share it yourself.")
                 Button("Review diagnostic export") {
                     CompanionUIActions.record(.openDiagnosticExport, on: .connectionDiagnostics)
                     do { reviewedExport = String(decoding: try AnnexTelemetry.shared.exportJSON(), as: UTF8.self) }
@@ -51,9 +51,9 @@ struct CompanionDiagnosticsView: View {
                 Toggle("Detailed performance diagnostics", isOn: $detailedCapture)
                     .accessibilityIdentifier("diagnostics.detailed-capture")
                     .onChange(of: detailedCapture) { _, value in Task { await CompanionDetailedPerformance.setEnabled(value, remember: false) } }
-                caption("A private timeline of updates, refreshes, stalls and input timing for investigating lag. It stays on this device until you choose to share it.")
+                caption("A timeline of updates, stalls and input timing for finding lag. It stays on this device until you share it.")
                 Button("Review local performance log", action: preparePerformanceExport).disabled(preparingPerformance)
-                caption("Performance diagnostics use bounded local storage and contain no chat content or names. Review and share only when you choose; never sent as automatic telemetry.")
+                caption("No chat content or names. Never sent automatically.")
                 Button("Clear captured diagnostics", role: .destructive) {
                     CompanionUIActions.record(.clearDiagnostics, on: .connectionDiagnostics)
                     resetPerformance(); settings.clear(); reviewedExport = nil; refresh()
@@ -89,7 +89,7 @@ struct CompanionDiagnosticsView: View {
                         .accessibilityIdentifier("diagnostics.call-start.\(receipt.attempt)")
                 }
             } header: { Text("Call start receipts") } footer: {
-                Text("How each voice call's start went with the system call screen since the app opened. Only fixed steps, reasons and error codes. Kept on this device in memory, never exported or sent.")
+                Text("How voice calls started since the app opened: steps, reasons and error codes only. Kept in memory, never exported or sent.")
             }
         }
         .navigationTitle("Diagnostics")
@@ -110,8 +110,8 @@ struct CompanionDiagnosticsView: View {
                         VStack(alignment: .leading, spacing: 12) {
                             Text("Local performance diagnostics").font(.headline)
                             Text("\(artifact.records) measurements over \(artifact.retainedMilliseconds / 60_000) minutes.")
-                            Text("Includes update kinds and sizes, timings, redraw counts, memory and CPU measurements. No messages, tool output, names, addresses or credentials. Chat labels change for each export.")
-                            Text("Share only if you want to send this file. The local share copy is deleted when you finish or cancel.")
+                            Text("Includes update types and sizes, timings, redraws, memory and CPU. No messages, tool output, names, addresses or credentials. Chat labels change each export.")
+                            Text("Share only if you want to send this file. The share copy is deleted when you finish or cancel.")
                         }.padding().accessibilityIdentifier("diagnostics-performance-review")
                     } else {
                         Text(reviewedExport ?? "").font(.caption.monospaced()).textSelection(.enabled).padding()
@@ -202,7 +202,7 @@ struct CompanionTelemetryDestinationView: View {
     var body: some View {
         Form {
             Section("Separate tracing backend") {
-                Text("Use an existing HTTPS OTLP/HTTP JSON collector that forwards to your App Insights instance. An App Insights connection string is not an OTLP URL. This configuration is independent of developer feedback.")
+                Text("Use an HTTPS OTLP/HTTP JSON collector that forwards to App Insights. A connection string won't work. Separate from developer feedback.")
                 TextField("https://collector.example/v1/traces", text: $address)
                     .textInputAutocapitalization(.never).autocorrectionDisabled().keyboardType(.URL)
                 Button("Save destination without enabling") {
@@ -210,7 +210,7 @@ struct CompanionTelemetryDestinationView: View {
                     do { try settings.configureDestination(address: address.trimmingCharacters(in: .whitespacesAndNewlines)); error = false }
                     catch { self.error = true }
                 }
-                caption("HTTPS and the complete /v1/traces route are required. No secrets in the URL. This route uses standard TLS trust, refuses redirects, and sends no authorization credentials. A collector requiring authentication needs a separately approved auth adapter.")
+                caption("Use a full HTTPS /v1/traces URL with no secrets in it. Redirects are refused and no sign-in is sent, so collectors that require it aren't supported.")
             }
             if let destination = settings.destination {
                 Section("Reviewed destination") {
@@ -236,7 +236,7 @@ struct CompanionTelemetryDestinationView: View {
                 settings.setRemoteEnabled(true)
             }
         } message: {
-            Text("Confirm you control this destination and it accepts OTLP/HTTP JSON. Only traces collected after enabling are sent, while the app is active or finishing up as it moves to the background. Nothing from feedback enrollment is reused. Previously captured traces are excluded. Failed batches have bounded retries and may be dropped.")
+            Text("Confirm you control this collector and it accepts OTLP/HTTP JSON. Only new traces are sent, while the app is open or moving to the background. Feedback enrollment isn't used. Failed sends are retried a few times, then may be dropped.")
         }
     }
 }

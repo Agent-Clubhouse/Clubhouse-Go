@@ -62,7 +62,7 @@ final class CompanionProviderV2UITests: ReliableUITestCase {
         app.buttons["provider-review-change"].tap()
         XCTAssertTrue(captureReadableProviderRow("provider-saved", in: app,
             containing: ["historical", "started no session", "Current runtime unverified"], name: "V2 revised historical Apply receipt readable with Start unsupported"))
-        XCTAssertTrue(captureReadableProviderRow("provider-start-reason", in: app, containing: ["does not separately support"], name: "V2 independently unsupported Start reason readable"))
+        XCTAssertTrue(captureReadableProviderRow("provider-start-reason", in: app, containing: ["doesn't support Start"], name: "V2 independently unsupported Start reason readable"))
         XCTAssertTrue(app.buttons["provider-start-new"].exists)
         XCTAssertFalse(app.buttons["provider-start-new"].isEnabled)
         XCTAssertFalse(app.staticTexts["provider-v2-start-evidence"].exists)
@@ -276,7 +276,7 @@ final class CompanionProviderV2UITests: ReliableUITestCase {
             XCTAssertFalse(start.isEnabled)
             let explanation = app.staticTexts["provider-start-reason"]
             XCTAssertTrue(scrollTo(explanation, in: app, maxSwipes: 8))
-            XCTAssertTrue(explanation.label.contains("does not separately support"))
+            XCTAssertTrue(explanation.label.contains("doesn't support Start"))
             capture(app, "V2 Apply receipt with Start explicitly unsupported")
             return
         }
@@ -302,12 +302,12 @@ final class CompanionProviderV2UITests: ReliableUITestCase {
             checkV2Unknown(app, link: link, choice: choice)
             XCTAssertTrue(scrollTo(start, in: app, maxSwipes: 12)); XCTAssertFalse(start.isEnabled)
         } else {
-            let creation = app.staticTexts.matching(NSPredicate(format: "label CONTAINS %@", "This is not a provider handshake")).firstMatch
+            let creation = app.staticTexts.matching(NSPredicate(format: "label CONTAINS %@", "This doesn't confirm the provider connected")).firstMatch
             if largeText {
                 XCTAssertTrue(captureReadableProviderRow("provider-v2-start-creation", in: app,
-                    containing: ["computer observed PTY creation", "This is not a provider handshake"], name: "V2 Large historical creation fully readable after confirmed Start"))
+                    containing: ["computer started a session", "This doesn't confirm the provider connected"], name: "V2 Large historical creation fully readable after confirmed Start"))
             } else { XCTAssertTrue(scrollTo(creation, in: app, maxSwipes: 12)) }
-            XCTAssertTrue(creation.label.contains("computer observed PTY creation"))
+            XCTAssertTrue(creation.label.contains("computer started a session"))
             capture(app, "V2 held historical creation is not a current runtime claim")
         }
     }

@@ -68,7 +68,7 @@ import XCTest
         XCTAssertTrue(reveal(result, in: app)); capture("Confirmed visible new chat result")
         let unsupported = app.staticTexts["dispatcher-recovery-host-required"]
         XCTAssertTrue(reveal(unsupported, in: app))
-        XCTAssertTrue(unsupported.label.contains("doesn't offer controller history or Restart Dispatcher"))
+        XCTAssertTrue(unsupported.label.contains("To restart the Dispatcher or see its history"))
         capture("Explicit unavailable controller operations")
         app.terminate()
     }
