@@ -1037,9 +1037,10 @@ nonisolated enum CompanionTimelineItem: Identifiable, Sendable, Equatable {
     case notice(id: String, text: String)
     case voiceCall(CompanionVoiceCallCard)
 
+    static let messagePrefix = "message:"
     var id: String {
         switch self {
-        case .message(let value): "message:\(value.id)"
+        case .message(let value): Self.messagePrefix + value.id
         case .tool(let value): "tool:\(value.id)"
         case .approval(let value): "approval:\(value.id)"
         case .question(let value): "question:\(value.id)"
