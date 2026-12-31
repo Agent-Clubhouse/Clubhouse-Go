@@ -13,6 +13,8 @@ enum CompanionPastedImages {
         case image(Data)
         /// It claimed to be an image but its bytes couldn't be loaded.
         case unreadable
+        /// The file exceeds the source limit and was refused before loading it.
+        case sourceTooLarge
     }
 
     /// The image representation to load, best first. Items that also carry plain text, such as copied rich text, paste as text.
@@ -39,7 +41,9 @@ enum CompanionPastedImages {
         let scoped = url.startAccessingSecurityScopedResource()
         defer { if scoped { url.stopAccessingSecurityScopedResource() } }
         let size = (try? url.resourceValues(forKeys: [.fileSizeKey]))?.fileSize ?? 0
-        guard size <= CompanionImageProcessor.maximumInputBytes, let data = try? Data(contentsOf: url, options: .mappedIfSafe) else { return .unreadable }
+        guard size <= CompanionImageProcessor.maximumInputBytes else { return .sourceTooLarge }
+        guard let data = try? Data(contentsOf: url, options: .mappedIfSafe) else { return .unreadable }
+        guard data.count <= CompanionImageProcessor.maximumInputBytes else { return .sourceTooLarge }
         return .image(data)
     }
 
@@ -71,7 +75,11 @@ enum CompanionPastedImages {
         let room = max(0, remaining)
         let accepted = images.prefix(room)
         let processed = await CompanionImageProcessor.processAll(Array(accepted), limits: limits) { content in
-            if case .image(let data) = content { data } else { nil }
+            switch content {
+            case .image(let data): return data
+            case .sourceTooLarge: throw CompanionImageProcessor.Failure.sourceTooLarge
+            case .notImage, .unreadable: return nil
+            }
         }
         batch.images = processed.images
         batch.problem = processed.problem

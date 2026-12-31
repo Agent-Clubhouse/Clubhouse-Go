@@ -148,10 +148,10 @@ import Testing
     }
 
     @Test func failuresExplainThemselves() {
-        let failures: [CompanionImageProcessor.Failure] = [.unreadable, .tooLarge, .unsupported]
+        let failures: [CompanionImageProcessor.Failure] = [.unreadable, .sourceTooLarge, .tooLarge, .unsupported]
         let descriptions = failures.compactMap(\.errorDescription)
-        #expect(descriptions.count == 3)
-        #expect(Set(descriptions).count == 3)
+        #expect(descriptions.count == 4)
+        #expect(Set(descriptions).count == 4)
         #expect(CompanionImageProcessor.Failure.tooLarge.localizedDescription.contains("too large"))
     }
 }

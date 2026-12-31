@@ -3,18 +3,34 @@ import Foundation
 import ImageIO
 import UniformTypeIdentifiers
 import Testing
+import zlib
 @testable import ClubhouseTransport
 @testable import CompanionDomain
 
 private let limits = CompanionAttachmentLimits(imageTypes: ["image/png", "image/jpeg", "image/gif", "image/webp"], maxImageBytes: 3_932_160, maxCount: 10)
 
 /// Left half red, right half blue, so a rotation shows in the pixels as well as the size.
-private func bitmap(width: Int, height: Int, alpha: Bool = false, noise: Bool = false) -> CGImage {
+private func bitmap(width: Int, height: Int, alpha: Bool = false, noise: Bool = false, opaqueAlpha: Bool = false, noiseRows: Int? = nil) -> CGImage {
     let context = CGContext(data: nil, width: width, height: height, bitsPerComponent: 8, bytesPerRow: 0, space: CGColorSpace(name: CGColorSpace.sRGB)!,
-                            bitmapInfo: alpha ? CGImageAlphaInfo.premultipliedLast.rawValue : CGImageAlphaInfo.noneSkipLast.rawValue)!
+                            bitmapInfo: alpha || opaqueAlpha ? CGImageAlphaInfo.premultipliedLast.rawValue : CGImageAlphaInfo.noneSkipLast.rawValue)!
     if noise, let pixels = context.data?.bindMemory(to: UInt8.self, capacity: context.bytesPerRow * height) {
         var seed: UInt32 = 7
-        for index in 0..<(context.bytesPerRow * height) { seed = seed &* 1_664_525 &+ 1_013_904_223; pixels[index] = UInt8(truncatingIfNeeded: seed >> 24) }
+        context.setFillColor(red: 0.15, green: 0.18, blue: 0.22, alpha: 1)
+        context.fill(CGRect(x: 0, y: 0, width: width, height: height))
+        func sample() -> UInt8 {
+            seed = seed &* 1_664_525 &+ 1_013_904_223
+            return UInt8(truncatingIfNeeded: seed >> 24)
+        }
+        for row in 0..<(noiseRows ?? height) {
+            for column in 0..<width {
+                let offset = row * context.bytesPerRow + column * 4
+                let opacity = alpha ? sample() : 255
+                for channel in 0..<3 {
+                    pixels[offset + channel] = UInt8(Int(sample()) * Int(opacity) / 255)
+                }
+                pixels[offset + 3] = opacity
+            }
+        }
     } else {
         context.setFillColor(red: 1, green: 0, blue: 0, alpha: alpha ? 0.5 : 1)
         context.fill(CGRect(x: 0, y: 0, width: width / 2, height: height))
@@ -60,12 +76,74 @@ private var cameraMetadata: [CFString: Any] { [
         #expect(output[kCGImagePropertyPixelWidth] as? Int == 200)
     }
 
-    @Test func capsTheLongEdgeAt2048() throws {
-        let large = try #require(encode(bitmap(width: 4000, height: 3000), type: .jpeg))
-        let result = try CompanionImageProcessor.process(large, limits: limits)
-        #expect((result.width, result.height) == (2048, 1536))
-        let small = try #require(encode(bitmap(width: 300, height: 200), type: .jpeg))
-        #expect(try CompanionImageProcessor.process(small, limits: limits).width == 300, "Small images are never enlarged")
+    @Test func cleanImagesPassThroughAtOriginalDimensions() throws {
+        let png = try #require(encode(bitmap(width: 2796, height: 1290, opaqueAlpha: true), type: .png))
+        let jpeg = try #require(encode(bitmap(width: 4000, height: 3000), type: .jpeg, properties: [kCGImagePropertyOrientation: 1]))
+
+        let gifBytes = NSMutableData()
+        let gifEncoder = try #require(CGImageDestinationCreateWithData(gifBytes, UTType.gif.identifier as CFString, 2, nil))
+        let frame = bitmap(width: 80, height: 60)
+        let frameProperties = [kCGImagePropertyGIFDictionary: [kCGImagePropertyGIFDelayTime: 0.2]]
+        CGImageDestinationAddImage(gifEncoder, frame, frameProperties as CFDictionary)
+        CGImageDestinationAddImage(gifEncoder, bitmap(width: 80, height: 60, noise: true), frameProperties as CFDictionary)
+        try #require(CGImageDestinationFinalize(gifEncoder))
+        let gif = gifBytes as Data
+        let gifSource = try #require(CGImageSourceCreateWithData(gif as CFData, nil))
+        #expect(CGImageSourceGetCount(gifSource) == 2)
+
+        // ImageIO can read WebP but doesn't supply a WebP encoder. This is a plain 1×1 VP8 image.
+        let webp = try #require(Data(base64Encoded: "UklGRiIAAABXRUJQVlA4IBYAAAAwAQCdASoBAAEADsD+JaQAA3AAAAAA"))
+        for (input, mime, width, height) in [(png, "image/png", 2796, 1290), (jpeg, "image/jpeg", 4000, 3000),
+                                             (gif, "image/gif", 80, 60), (webp, "image/webp", 1, 1)] {
+            let result = try CompanionImageProcessor.process(input, limits: limits)
+            #expect(result.bytes.data == input, "Exact passthrough for \(mime)")
+            #expect(result.mimeType == mime)
+            #expect((result.width, result.height) == (width, height))
+        }
+    }
+
+    @Test func theDesktopByteLimitIsInclusive() throws {
+        // Pad a valid JPEG with application segments to reach the exact negotiated limit.
+        let jpeg = try #require(encode(bitmap(width: 20, height: 10), type: .jpeg))
+        var padded = Data(jpeg.prefix(2))
+        var remaining = limits.maxImageBytes - jpeg.count
+        while remaining > 0 {
+            // Don't leave a tail smaller than the four-byte segment header.
+            let size = remaining <= 65_537 ? remaining : min(65_537, remaining - 4)
+            let payloadSize = size - 2
+            padded.append(contentsOf: [0xff, 0xef, UInt8(payloadSize >> 8), UInt8(truncatingIfNeeded: payloadSize)])
+            padded.append(Data(count: size - 4))
+            remaining -= size
+        }
+        padded.append(jpeg.dropFirst(2))
+        #expect(padded.count == limits.maxImageBytes)
+        #expect(try CompanionImageProcessor.process(padded, limits: limits).bytes.data == padded)
+    }
+
+    @Test(arguments: [UTType.jpeg, .png])
+    func stripsCameraMetadataEvenWithUprightOrientation(type: UTType) throws {
+        let image = bitmap(width: 96, height: 64)
+        for key in [kCGImagePropertyGPSDictionary, kCGImagePropertyTIFFDictionary, kCGImagePropertyExifDictionary] {
+            var metadata = try #require(cameraMetadata[key] as? [CFString: Any])
+            metadata.removeValue(forKey: kCGImagePropertyTIFFOrientation)
+            let input = try #require(encode(image, type: type, properties: [key: metadata]))
+            try #require(properties(input)[key] != nil)
+            let result = try CompanionImageProcessor.process(input, limits: limits)
+            #expect(result.bytes.data != input)
+            #expect((result.width, result.height) == (96, 64))
+            let output = properties(result.bytes.data)
+            #expect(output[kCGImagePropertyGPSDictionary] == nil)
+            #expect((output[kCGImagePropertyTIFFDictionary] as? [CFString: Any])?[kCGImagePropertyTIFFMake] == nil)
+            #expect((output[kCGImagePropertyExifDictionary] as? [CFString: Any])?[kCGImagePropertyExifDateTimeOriginal] == nil)
+        }
+    }
+
+    @Test func bakesNonUprightPNGOrientation() throws {
+        let input = try #require(encode(bitmap(width: 96, height: 64), type: .png, properties: [kCGImagePropertyOrientation: 6]))
+        try #require(properties(input)[kCGImagePropertyOrientation] as? Int == 6)
+        let result = try CompanionImageProcessor.process(input, limits: limits)
+        #expect((result.width, result.height) == (64, 96))
+        #expect((properties(result.bytes.data)[kCGImagePropertyOrientation] as? Int ?? 1) == 1)
     }
 
     @Test func screenshotsAndTransparentImagesStayPNG() throws {
@@ -93,6 +171,122 @@ private var cameraMetadata: [CFString: Any] { [
         #expect(noisy.count > tight.maxImageBytes)
         let result = try CompanionImageProcessor.process(noisy, limits: tight)
         #expect(result.bytes.data.count <= tight.maxImageBytes)
+    }
+
+    @Test func fitsAnOversizedOpaqueScreenshotWithoutReducingDimensions() throws {
+        // A screenshot-sized RGBA raster with a noisy content panel and solid surrounding UI.
+        let input = try #require(encode(bitmap(width: 2796, height: 1290, noise: true, opaqueAlpha: true, noiseRows: 680), type: .png))
+        #expect(input.count > limits.maxImageBytes)
+        #expect(properties(input)[kCGImagePropertyHasAlpha] as? Bool == true)
+        let result = try CompanionImageProcessor.process(input, limits: limits)
+        #expect(result.mimeType == "image/jpeg")
+        #expect(result.bytes.data.count <= limits.maxImageBytes)
+        #expect((result.width, result.height) == (2796, 1290))
+        print("Opaque PNG: \(input.count) bytes at 2796 × 1290 → \(result.bytes.data.count) bytes at \(result.width) × \(result.height)")
+    }
+
+    @Test func oversizedTransparentPNGKeepsAlphaAndMoreThanThreeQuartersOfTheLongEdge() throws {
+        let input = try #require(encode(bitmap(width: 1450, height: 1000, alpha: true, noise: true), type: .png))
+        #expect(input.count > limits.maxImageBytes)
+        let result = try CompanionImageProcessor.process(input, limits: limits)
+        #expect(result.mimeType == "image/png")
+        #expect(result.bytes.data.count <= limits.maxImageBytes)
+        #expect(result.width > 1450 * 3 / 4)
+        #expect(result.width < 1450)
+        #expect(abs(result.height - result.width * 1000 / 1450) <= 1)
+        let source = try #require(CGImageSourceCreateWithData(result.bytes.data as CFData, nil))
+        let image = try #require(CGImageSourceCreateImageAtIndex(source, 0, nil))
+        let mask = try #require(CGContext(data: nil, width: 1, height: 1, bitsPerComponent: 8, bytesPerRow: 0,
+                                         space: nil, bitmapInfo: CGBitmapInfo(rawValue: CGImageAlphaInfo.alphaOnly.rawValue)))
+        mask.draw(image, in: CGRect(x: 0, y: 0, width: 1, height: 1))
+        #expect(try #require(mask.data).load(as: UInt8.self) < 255)
+        print("Transparent PNG: \(input.count) bytes at 1450 × 1000 → \(result.bytes.data.count) bytes at \(result.width) × \(result.height)")
+    }
+
+    @Test func transparencyFallsBackToJPEGOnlyWhenTheSmallestPNGDoesNotFit() throws {
+        let input = try #require(encode(bitmap(width: 80, height: 80, alpha: true, noise: true), type: .png))
+        let pngOnly = CompanionAttachmentLimits(imageTypes: ["image/png"], maxImageBytes: 6000, maxCount: 1)
+        #expect(throws: CompanionImageProcessor.Failure.tooLarge) {
+            try CompanionImageProcessor.process(input, limits: pngOnly)
+        }
+        let either = CompanionAttachmentLimits(imageTypes: ["image/png", "image/jpeg"], maxImageBytes: pngOnly.maxImageBytes, maxCount: 1)
+        let result = try CompanionImageProcessor.process(input, limits: either)
+        #expect(result.mimeType == "image/jpeg")
+        #expect(result.bytes.data.count <= either.maxImageBytes)
+        #expect((64...80).contains(result.width))
+        #expect(result.width == result.height)
+    }
+
+    @Test func oversizedJPEGKeepsMostOfItsDimensions() throws {
+        let input = try #require(encode(bitmap(width: 2600, height: 2000, noise: true), type: .jpeg,
+                                        properties: [kCGImageDestinationLossyCompressionQuality: 1.0]))
+        #expect(input.count > limits.maxImageBytes)
+        let result = try CompanionImageProcessor.process(input, limits: limits)
+        #expect(result.mimeType == "image/jpeg")
+        #expect(result.bytes.data.count <= limits.maxImageBytes)
+        #expect(result.width > 2600 * 9 / 10)
+        #expect(result.width <= 2600 && result.height <= 2000)
+        #expect(abs(result.height - result.width * 2000 / 2600) <= 1)
+        print("JPEG: \(input.count) bytes at 2600 × 2000 → \(result.bytes.data.count) bytes at \(result.width) × \(result.height)")
+    }
+
+    @Test func refusesOversizedSourcesAndInvalidContainers() throws {
+        let over = Data(count: 25 * 1024 * 1024 + 1)
+        #expect(CompanionImageProcessor.maximumInputBytes == over.count - 1)
+        #expect(throws: CompanionImageProcessor.Failure.sourceTooLarge) {
+            try CompanionImageProcessor.process(over, limits: limits)
+        }
+        let signature = Data([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a])
+        let png = try #require(encode(bitmap(width: 30, height: 20), type: .png))
+        let jpeg = try #require(encode(bitmap(width: 30, height: 20), type: .jpeg))
+        let bmp = try #require(encode(bitmap(width: 30, height: 20), type: .bmp))
+        let tiff = try #require(encode(bitmap(width: 30, height: 20), type: .tiff))
+        for invalid in [Data(), Data("%PDF-1.7".utf8), Data("<svg></svg>".utf8), bmp, tiff,
+                        signature, signature + Data("spoofed PNG".utf8), Data(png.prefix(png.count / 2)),
+                        Data(png.dropLast()), Data(jpeg.dropLast(2))] {
+            #expect(throws: CompanionImageProcessor.Failure.unreadable) {
+                try CompanionImageProcessor.process(invalid, limits: limits)
+            }
+        }
+    }
+
+    @Test func rejectsOversizedPNGDimensionsFromTheHeader() throws {
+        func bigEndian(_ value: UInt32) -> [UInt8] {
+            withUnsafeBytes(of: value.bigEndian) { Array($0) }
+        }
+        func chunk(_ name: String, payload: Data = Data()) -> Data {
+            let body = Data(name.utf8) + payload
+            let checksum = body.withUnsafeBytes { buffer in
+                crc32(0, buffer.bindMemory(to: UInt8.self).baseAddress, UInt32(buffer.count))
+            }
+            return Data(bigEndian(UInt32(payload.count))) + body + Data(bigEndian(UInt32(checksum)))
+        }
+
+        for (width, height) in [(CompanionImageProcessor.maximumInputDimension + 1, 1), (4096, 8193)] {
+            // Encode packed 1-bit scanlines directly. Even the oversized fixture needs only 4 MiB of
+            // zero-filled scanlines and no decoded bitmap, while ImageIO sees a valid PNG header.
+            let scanlines = Data(count: ((width + 7) / 8 + 1) * height)
+            var compressedSize = compressBound(UInt(scanlines.count))
+            var compressed = Data(count: Int(compressedSize))
+            let status = compressed.withUnsafeMutableBytes { output in
+                scanlines.withUnsafeBytes { input in
+                    compress2(output.bindMemory(to: UInt8.self).baseAddress, &compressedSize,
+                              input.bindMemory(to: UInt8.self).baseAddress, UInt(input.count), Z_BEST_COMPRESSION)
+                }
+            }
+            try #require(status == Z_OK)
+            compressed.count = Int(compressedSize)
+            let dimensions = bigEndian(UInt32(width)) + bigEndian(UInt32(height))
+            let header = Data(dimensions + [1, 0, 0, 0, 0]) // 1-bit grayscale, standard filters, no interlace.
+            let input = Data([0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A])
+                + chunk("IHDR", payload: header) + chunk("IDAT", payload: compressed) + chunk("IEND")
+            let info = properties(input)
+            #expect(info[kCGImagePropertyPixelWidth] as? Int == width)
+            #expect(info[kCGImagePropertyPixelHeight] as? Int == height)
+            #expect(throws: CompanionImageProcessor.Failure.unreadable) {
+                try CompanionImageProcessor.process(input, limits: limits)
+            }
+        }
     }
 
     @Test func refusesUnreadableAndUnsupportedImages() throws {
