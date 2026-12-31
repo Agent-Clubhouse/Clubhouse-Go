@@ -46,6 +46,26 @@ import Testing
         #expect(removedProject.count == 2 && removedProject.allSatisfy { !$0.isLinked })
     }
 
+    @Test func duplicateTargetsKeepTheFirstProjectAndOnlyLinksFoldMachineCase() throws {
+        var studio = host(a, name: "First")
+        studio.projects.append(.init(id: "app", name: "Repeated", agents: []))
+        studio.projects.append(.init(id: "App", name: "Different project", agents: []))
+        let hosts = [studio, host(a.lowercased(), name: "Other desktop"), host(b, name: "Leader")]
+        let first = CompanionProjectTarget(hostID: a, projectID: "app")
+        let other = CompanionProjectTarget(hostID: a.lowercased(), projectID: "app")
+        let plain = CompanionProjectCatalog(hosts: hosts)
+        #expect(plain.entries.map(\.project.name) == ["First", "Different project", "Other desktop", "Leader"])
+        #expect(plain.entry(containing: first)?.project.name == "First")
+
+        let linked = CompanionProjectCatalog(hosts: hosts, links: [link([(b, "app"), (a, "app"), (a, "app")])])
+        #expect(linked.entries.map(\.project.name) == ["Leader", "Different project", "Other desktop"])
+        let group = try #require(linked.entry(containing: first))
+        #expect(group.members.map(\.project.name) == ["Leader", "First"])
+        #expect(group.project.agents.map(\.id.hostID) == [b, b, a, a])
+        #expect(linked.entry(containing: other)?.project.name == "Other desktop")
+        #expect(linked.entry(containing: group.id) == group)
+    }
+
     @Test func membersOnOneMachineKeepDistinctProjectLabels() throws {
         var studio = host(a)
         studio.projects.append(.init(id: "docs", name: "Docs", agents: []))
