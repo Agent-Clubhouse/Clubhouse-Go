@@ -276,10 +276,12 @@ struct CompanionHomeLayout: Sendable, Equatable {
         var live: [CompanionAgent] = []
         for member in entry.linkedMembers where member.host.showsCurrentWork {
             let agents = member.project.agents
-            if live.isEmpty && !agents.contains(where: CompanionFinishedRuns.hasFinished) {
+            if agents.contains(where: CompanionFinishedRuns.hasFinished) {
+                for agent in agents where !CompanionFinishedRuns.hasFinished(agent) { live.append(agent) }
+            } else if live.isEmpty {
                 live = agents
             } else {
-                for agent in agents where !CompanionFinishedRuns.hasFinished(agent) { live.append(agent) }
+                live += agents
             }
         }
         return live
