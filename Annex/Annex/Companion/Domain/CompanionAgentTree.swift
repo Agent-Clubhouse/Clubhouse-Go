@@ -51,8 +51,14 @@ struct CompanionAgentTree: Sendable, Equatable {
             ordered = CompanionAgentOrdering.ordered(agents, sort: sort, lastActivity: lastActivity)
             if let held { ordered = CompanionListHold.apply(ordered, order: held, id: \.id) }
         }
-        lazy var byID = Dictionary(ordered.indices.lazy.filter { !ordered[$0].isQuick }.map { (ordered[$0].id, $0) },
-                                   uniquingKeysWith: { first, _ in first })
+        var byID: [CompanionTarget: Int] = [:]
+        if ordered.contains(where: { !$0.isQuick && $0.parentAgentID != nil }) {
+            byID.reserveCapacity(ordered.count)
+            // Write the first occurrence last, so duplicate targets use the first non-quick agent.
+            for index in ordered.indices.reversed() where !ordered[index].isQuick {
+                byID[ordered[index].id] = index
+            }
+        }
         var parents = ordered.map { agent in
             agent.isQuick ? nil : agent.parentAgentID.flatMap {
                 byID[CompanionTarget(hostID: agent.id.hostID, projectID: agent.id.projectID, agentID: $0)]
