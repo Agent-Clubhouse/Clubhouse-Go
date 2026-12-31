@@ -68,6 +68,24 @@ import Testing
         #expect(CompanionTimelineFolding.rows(for: items) == items.map { .item($0) }, "Archive folding remains unchanged")
     }
 
+    @Test func collapsedMembershipUsesQuestionIDsAndKeepsToolRunsSeparate() throws {
+        let one = CompanionQuestion(id: "one", prompts: [])
+        let two = CompanionQuestion(id: "café", prompts: [])
+        var duplicate = answerable
+        duplicate.id = "cafe\u{301}"
+        let a = CompanionTool(id: "a", name: "Read", summary: "", state: .completed)
+        let b = CompanionTool(id: "b", name: "Read", summary: "", state: .completed)
+        let items: [CompanionTimelineItem] = [.question(one), .tool(a), .question(duplicate), .tool(b), .question(two)]
+        let group = try #require(CompanionDesktopQuestions(items: items))
+        #expect(group.questions == [one, two])
+        #expect(CompanionTimelineFolding.rows(for: items, collapseDesktopQuestions: true) == [
+            .desktopQuestions(group), .activity([.tool(a)]), .activity([.tool(b)])
+        ])
+        #expect(CompanionTimelineFolding.rows(for: items) == [
+            .item(.question(one)), .activity([.tool(a)]), .item(.question(duplicate)), .activity([.tool(b)]), .item(.question(two))
+        ])
+    }
+
     @Test func retainingALaterMemberIncludesItsCanonicalVisibleRow() {
         let items: [CompanionTimelineItem] = [.question(first)] + (0..<200).map { .notice(id: "progress-\($0)", text: "Progress") } + [.question(later)]
         let rows = CompanionTimelineFolding.rows(for: items, collapseDesktopQuestions: true)
