@@ -20,7 +20,7 @@ struct CompanionDispatcherRecoveryView: View {
                     Section("Visible Dispatcher chat") {
                         LabeledContent("Dispatcher", value: recovery.name)
                         LabeledContent("Computer", value: recovery.hostName)
-                        Text("These controls affect the chat you talk to on this computer. The separate controller does the Dispatcher's background work.")
+                        Text("These controls affect your chat, not the Dispatcher's background work.")
                             .accessibilityIdentifier("dispatcher-recovery-target")
                         if let reason = recovery.unavailableReason {
                             Text(reason).accessibilityIdentifier("dispatcher-recovery-unavailable")
@@ -31,7 +31,7 @@ struct CompanionDispatcherRecoveryView: View {
                             .disabled(!recovery.canInterrupt)
                             .accessibilityIdentifier("dispatcher-recovery-interrupt")
                     } footer: {
-                        Text("Interrupts the visible chat's current turn. Keeps the conversation; this is not a Dispatcher restart.")
+                        Text("Stops the current turn and keeps the conversation. Doesn't restart the Dispatcher.")
                     }
                     Section {
                         if store.sleepRequests.contains(target) {
@@ -51,7 +51,7 @@ struct CompanionDispatcherRecoveryView: View {
                                 .accessibilityIdentifier("dispatcher-recovery-stopped")
                         }
                     } footer: {
-                        Text("Requests a stop of this visible chat's session, keeping its saved conversation. It does not restart or stop the separate work controller.")
+                        Text("Stops this chat session and keeps the conversation. Background work isn't stopped or restarted.")
                     }
                     Section {
                         Button("Start new chat", systemImage: "bubble.left.and.bubble.right", role: .destructive) {
@@ -62,7 +62,7 @@ struct CompanionDispatcherRecoveryView: View {
                         if store.dispatcherRecoveryPreparing.contains(target) { ProgressView("Reading confirmation…") }
                         CompanionNoticeLabel.at(.dispatcherReset(hostID: target.hostID), in: store, style: .plain, identifier: "dispatcher-recovery-result")
                     } footer: {
-                        Text("Starts only the visible conversation over after confirmation. Memory, agents, connections, Actions and settings stay. It does not restart the controller.")
+                        Text("Starts only this chat over, after you confirm. Memory, agents, connections, Actions and settings stay. Background work isn't restarted.")
                     }
                     Section("Controller recovery") {
                         Text(CompanionDispatcherRecovery.controllerUnavailable)
@@ -71,7 +71,7 @@ struct CompanionDispatcherRecoveryView: View {
                     CompanionNoticeLabel.at(.operation(target), in: store, style: .plain, identifier: "dispatcher-recovery-error")
                 } else {
                     ContentUnavailableView("Dispatcher changed", systemImage: "arrow.clockwise",
-                        description: Text("Close this sheet and select the Dispatcher on the intended computer again."))
+                        description: Text("Close this sheet and select the Dispatcher again."))
                 }
             }
             .navigationTitle("Dispatcher recovery")
@@ -94,7 +94,7 @@ struct CompanionDispatcherRecoveryView: View {
                 }
                 Button("Cancel", role: .cancel) { store.cancelDispatcherReset() }
             } message: { prompt in
-                Text("\(prompt.name) on \(recovery?.hostName ?? "the selected computer").\n\n\(prompt.message) The work controller is not restarted.")
+                Text("\(prompt.name) on \(recovery?.hostName ?? "the selected computer").\n\n\(prompt.message) Background work isn't restarted.")
             }
         }
     }

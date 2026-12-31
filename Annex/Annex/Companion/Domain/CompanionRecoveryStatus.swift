@@ -133,10 +133,10 @@ struct CompanionRecoveryStatus: Equatable, Sendable {
     var explanation: String {
         let summary: String = switch phase {
         case .hidden: "Your computer connection and conversation are up to date."
-        case .connecting: "Connecting securely to your computer. Conversation actions are unavailable while the connection recovers."
-        case .reconnecting: "Trying to reconnect to your computer. Conversation actions are unavailable while the connection recovers."
-        case .synchronizing: "Synchronizing updates from your computer. Conversation actions are unavailable while the connection recovers."
-        case .refreshing: "Loading the latest conversation from your computer. Conversation actions are unavailable while the refresh is in progress."
+        case .connecting: "Connecting securely to your computer. Chat controls are paused."
+        case .reconnecting: "Reconnecting to your computer. Chat controls are paused."
+        case .synchronizing: "Syncing updates from your computer. Chat controls are paused."
+        case .refreshing: "Loading the latest conversation. Chat controls are paused."
         case .offline: "Not connected to your computer. Retry the connection to continue."
         case .desktopTooOld: "This computer's Clubhouse is too old to work with this app."
         case .connectionFailed: "The computer connection has a problem. Retry the connection to continue."

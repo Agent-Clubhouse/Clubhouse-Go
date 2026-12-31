@@ -290,7 +290,7 @@ private struct CompanionUsageMachine: View {
                     .accessibilityIdentifier("usage-partial-history")
             }
             if summary.days == days, !summary.linesRecorded {
-                Text("Usage logging is off. Recording requires Logging and core:usage at Info or more detail.")
+                Text("Usage logging is off. Turn on Logging, with core:usage at Info or higher.")
                     .foregroundStyle(.secondary)
             }
         } header: {
@@ -306,7 +306,7 @@ private struct CompanionUsageMachine: View {
     private var attribution: some View {
         Section(activeProvider.map { "By role · \($0.name)" } ?? "By role · All providers") {
             if let provider = activeProvider, provider.roles == nil {
-                Text("Provider-specific role attribution is unavailable. Global role totals are in Summary.").foregroundStyle(.secondary)
+                Text("Usage by role isn't split by provider. See Summary for totals.").foregroundStyle(.secondary)
             } else {
                 let roles = activeProvider?.roles ?? summary.roles
                 if roles.isEmpty {

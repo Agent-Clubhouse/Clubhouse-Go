@@ -160,8 +160,8 @@ struct CompanionInvitationView: View {
                     Label(invitation.origin == .camera ? "Scanned pairing code" : "Unverified invitation", systemImage: "qrcode")
                         .font(.subheadline.weight(.semibold)).accessibilityIdentifier("invitation-origin")
                     Text(invitation.origin == .camera
-                         ? "Continue only if you scanned this code from Clubhouse on the computer you intend to pair. A code alone doesn't verify who owns the computer."
-                         : "Compare these fingerprints with Settings → Annex on the computer you intend to pair. The name and address in this invitation are unverified.")
+                         ? "Continue only if you scanned this from Clubhouse on the computer you meant to pair. A code alone doesn't prove who owns it."
+                         : "Match these fingerprints with Settings → Annex on that computer. The name and address here aren't verified.")
                         .font(.caption)
                     fingerprint("Identity", invitation.identityFingerprint, id: "invitation-identity")
                     fingerprint("Certificate SHA-256", invitation.certificateFingerprint, id: "invitation-certificate")
@@ -169,7 +169,7 @@ struct CompanionInvitationView: View {
                         Toggle("I compared both fingerprints on my computer", isOn: Binding(get: { invitation.comparisonConfirmed }, set: {
                             runtime.compareInvitation(invitation.id, confirmed: $0)
                         })).accessibilityIdentifier("invitation-comparison")
-                        Text("This is your confirmation to continue, not an independent identity check.").font(.caption)
+                        Text("Continuing doesn't verify the computer's identity.").font(.caption)
                     }
                 }
                 card {

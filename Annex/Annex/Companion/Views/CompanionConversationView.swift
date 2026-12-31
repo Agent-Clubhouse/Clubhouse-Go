@@ -398,7 +398,7 @@ struct CompanionConversationView: View, Equatable {
         .alert("Interrupt this turn?", isPresented: $confirmCancel) {
             Button("Interrupt turn", role: .destructive) { Task { await store.cancel(target) } }
             Button("Cancel", role: .cancel) {}
-        } message: { Text("The current turn will be interrupted. You can then send a new direction in the same conversation.") }
+        } message: { Text("This interrupts the current turn so you can give a new direction.") }
         .companionNoticeAlert("Request no longer waiting", .grantRequestGone, store: store, when: showsActions && isVisible != false && !isPrewarming, shared: true)
         .modifier(CompanionSleepConfirmation(store: store, target: target, isPresented: $confirmSleep))
         }

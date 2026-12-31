@@ -236,8 +236,8 @@ import Testing
         #expect(cancelled.title == (interrupt ? "Interrupt this chat turn?" : "Stop this chat session?"))
         #expect(cancelled.button == (interrupt ? "Interrupt chat turn" : "Stop chat session"))
         #expect(cancelled.message.contains("Navi") && cancelled.message.contains("Fixture"))
-        #expect(cancelled.message.contains("does not restart") && cancelled.message.contains("work controller"))
-        #expect(cancelled.message.contains(interrupt ? "Its conversation stays" : "Wait for the computer to report Sleeping"))
+        #expect(cancelled.message.contains("Background work isn't restarted"))
+        #expect(cancelled.message.contains(interrupt ? "Its conversation stays" : "Wait for it to show Sleeping"))
         h.store.dispatcherChatPrompt = nil // The person cancelled before claiming.
         #expect(h.store.claimDispatcherChatAction(cancelled) == nil)
         #expect(await h.transport.executed.isEmpty)

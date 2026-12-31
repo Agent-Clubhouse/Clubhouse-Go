@@ -144,9 +144,9 @@ nonisolated enum CompanionDispatcherReset: String, Sendable, Equatable, Identifi
     func message(name: String) -> String {
         switch self {
         case .clearChat:
-            "The conversation starts over. \(name) still remembers what you decided and who is doing what, and your agents, connections and Actions stay as they are."
+            "The conversation starts over. \(name) still remembers what you decided and who is doing what. Agents, connections and Actions stay."
         case .forgetEverything:
-            "\(name) forgets its notes on your agents and your work, its timeline, and news waiting for the next check-in. This can’t be undone. Your agents, connections, Actions and its chat stay."
+            "\(name) forgets its notes on your agents and your work, its timeline, and pending news. This can’t be undone. Agents, connections, Actions and chat stay."
         }
     }
     func confirmation(in settings: CompanionDispatcherSettings) -> CompanionDispatcherSettings.Confirmation {

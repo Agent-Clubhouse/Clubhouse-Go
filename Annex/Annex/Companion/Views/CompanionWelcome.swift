@@ -18,7 +18,7 @@ struct CompanionWelcomeView: View {
                         .clipShape(RoundedRectangle(cornerRadius: 24, style: .continuous))
                         .accessibilityHidden(true)
                     Text("Your agents, within reach").font(.largeTitle.bold()).multilineTextAlignment(.center)
-                    Text("Clubhouse Go connects to Clubhouse on your computer. Chat with your agents, answer what they ask, and keep work moving when you're away from your desk.")
+                    Text("Chat with agents in Clubhouse on your computer, answer their questions, and keep work moving from anywhere.")
                         .font(.body).foregroundStyle(Color(palette.secondaryLabel)).multilineTextAlignment(.center)
                 }
                 VStack(spacing: 0) {

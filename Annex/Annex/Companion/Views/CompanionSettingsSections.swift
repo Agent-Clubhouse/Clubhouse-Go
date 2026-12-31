@@ -55,7 +55,7 @@ struct CompanionSettingsSections: View {
                     Section {
                         CompanionDeviceNameField(preferences: preferences)
                     } footer: {
-                        Text(CompanionDeviceNameField.footer + " Computers paired before a change keep the old name until you pair again.")
+                        Text(CompanionDeviceNameField.footer + " Existing pairings keep the old name until you pair again.")
                     }
                 }.navigationTitle("Name on computers").navigationBarTitleDisplayMode(.inline)
             } label: {
@@ -73,7 +73,7 @@ struct CompanionSettingsSections: View {
                 Form {
                     Section {
                         Label("Direct connection", systemImage: "network")
-                        Text("Connect over the same local network or a direct Tailscale address. Your agents keep running on your computer when you leave the app.")
+                        Text("Use the same local network or a Tailscale address. Agents keep running when you leave the app.")
                             .fixedSize(horizontal: false, vertical: true)
                     }
                 }.navigationTitle("Direct connection").navigationBarTitleDisplayMode(.inline)

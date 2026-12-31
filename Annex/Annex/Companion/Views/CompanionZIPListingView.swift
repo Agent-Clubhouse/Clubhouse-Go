@@ -13,7 +13,7 @@ struct CompanionZIPListingView: View {
     }
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
-            Text("Archive contents • listing only; files cannot be opened or extracted here.")
+            Text("Listing only. Files can't be opened or extracted here.")
                 .font(.caption).foregroundStyle(.secondary)
             Picker("Sort entries", selection: $sort) {
                 ForEach(Sort.allCases, id: \.self) { Text($0.rawValue).tag($0) }

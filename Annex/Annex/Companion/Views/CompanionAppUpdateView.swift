@@ -124,10 +124,10 @@ struct CompanionAppUpdateView: View {
                     }
                     Section("Before restarting") {
                         Text(CompanionAppUpdateText.restart)
-                        Text("Queued turns and messages still being delivered count as work. Headless runs end and do not resume. Terminal idle detection uses recent output, not a guarantee of task completion.")
+                        Text("Queued and in-flight messages count as work. Headless runs end and don't resume. Terminal idle status comes from recent output and doesn't mean a task is done.")
                         Text(CompanionAppUpdateText.platform)
                         Text(CompanionAppUpdateText.pairing)
-                        Text("Requesting shows your restart choices here. It does not check for or download updates, enable the Dispatcher, or run a paid prompt.")
+                        Text("This only shows your restart choices. It doesn't check for or download updates, turn on the Dispatcher, or run paid prompts.")
                     }
                 }
                 if let error = store.notices[.appUpdate(hostID: hostID)] ?? host.appUpdateError {

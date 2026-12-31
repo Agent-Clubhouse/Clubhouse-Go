@@ -2072,7 +2072,7 @@ struct CompanionDispatcherUnavailableView: View {
             ContentUnavailableView {
                 Label("The Dispatcher is off", systemImage: "point.3.connected.trianglepath.dotted")
             } description: {
-                Text(dispatcher.turnOnBlocker ?? "It was turned off on \(host.name). Its folder and notes are kept, so turning it back on carries on where it left off.")
+                Text(dispatcher.turnOnBlocker ?? "It was turned off on \(host.name). Its folder and notes are kept for when you turn it back on.")
             } actions: {
                 if dispatcher.turnOnBlocker == nil {
                     Button("Turn on Dispatcher") { Task { await store.setDispatcher(enabled: true, hostID: hostID) } }

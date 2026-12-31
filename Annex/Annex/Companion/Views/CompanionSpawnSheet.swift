@@ -76,7 +76,7 @@ struct CompanionSpawnSheet: View {
                     store.acknowledgeReviewedSpawn()
                     prompt = ""
                 }
-            } message: { Text("The earlier agent may still be running. Continue only after checking the computer's agent list; starting a new task does not cancel it.") }
+            } message: { Text("The earlier agent may still be running. Check the computer's agent list first. A new task won't cancel it.") }
             .confirmationDialog("Finish reviewing the previous request?", isPresented: $confirmReviewedCreate, titleVisibility: .visible) {
                 Button("Create another agent") { store.acknowledgeReviewedCreate() }
             } message: { Text("The earlier agent may already be on your computer. Continue only after checking its agent list.") }

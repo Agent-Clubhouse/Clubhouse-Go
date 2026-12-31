@@ -18,7 +18,7 @@ private struct CompanionRemoteRecoverySection: View {
     var body: some View {
         if store.hasPendingRemoteWorkflow(scope) {
             Section("Unconfirmed request") {
-                Text("The computer may have received this request. Check its original result before saving another one. If the computer restarted or the result is unavailable, review it on the computer.")
+                Text("The computer may have received this. Check the original result before saving again, on the computer if needed.")
                     .font(.subheadline).foregroundStyle(.secondary)
                 Button("Check original request", systemImage: "arrow.clockwise") { runRemoteTask($error, clearOnSuccess: clearOnSuccess, check) }
                     .disabled(store.isRemoteWorkflowBusy(scope))
@@ -63,7 +63,7 @@ struct CompanionGroupProjectsPage: View {
                     Button("Refresh computer catalog", systemImage: "arrow.clockwise") { Task { await store.reconnect(hostID: hostID) } }
                         .disabled(pendingScopes.contains(where: { store.isRemoteWorkflowBusy($0) }))
                         .accessibilityIdentifier("remote-group-refresh")
-                } footer: { Text("Reconnects to read the computer's current catalog. It creates no group and changes no role.") }
+                } footer: { Text("Reloads the computer's list. Nothing is created or changed.") }
                 if !pendingScopes.isEmpty {
                     Section("Unconfirmed requests") {
                         ForEach(pendingScopes, id: \.self) { scope in
@@ -131,7 +131,7 @@ private struct CompanionGroupCreateForm: View {
                 .disabled(!valid || pending || created != nil || host?.canControl != true || host?.connection.canOperate != true)
                 .accessibilityIdentifier("remote-group-save")
                 if let error { Text(error).foregroundStyle(.red) }
-            } footer: { Text("Creates on this paired computer. Membership and computer grants are checked there.") }
+            } footer: { Text("The computer checks membership and permissions when creating it.") }
         }
         .pickerStyle(.menu)
         .navigationTitle("Create group project").navigationBarTitleDisplayMode(.inline)
@@ -189,7 +189,7 @@ private struct CompanionGroupRolesForm: View {
                     .disabled(pending || loading || agentID.isEmpty || mode == originalMode || host?.canControl != true || host?.connection.canOperate != true)
                     .accessibilityIdentifier("remote-role-save")
                 } header: { Text("Human role change") } footer: {
-                    Text("The computer checks group membership and current grants when you Save. Ask saves an Ask mode and answers no approval. A departed holder can only have a role removed.")
+                    Text("The computer checks membership and permissions on Save. Choosing Ask approves nothing. Departed members can only lose a role.")
                 }
                 .disabled(pending || !writable)
                 if !writable { Section { Text("Role changes must be made on this group's native computer.").foregroundStyle(.secondary) } }
@@ -304,7 +304,7 @@ private struct CompanionHandoffResultSection: View {
     var body: some View {
         Section("Computer tool result") {
             ForEach(Array(result.messages.enumerated()), id: \.offset) { Text($0.element).textSelection(.enabled) }
-            if result.isError { Text("The tool reported a refusal or a request for review. This does not confirm a handoff. Review any grant request in Home or the conversation; another attempt requires your Save.").foregroundStyle(.secondary) }
+            if result.isError { Text("Handoff not confirmed: it was refused or needs review. Check Home or the chat for a grant request. Retrying needs another Save.").foregroundStyle(.secondary) }
         }
     }
 }
@@ -352,7 +352,7 @@ private struct CompanionHandoffOfferForm: View {
                 .accessibilityIdentifier("remote-handoff-save")
                 if let error { Text(error).foregroundStyle(.red) }
                 Button("Reload destinations", systemImage: "arrow.clockwise") { Task { await loadChoices() } }.disabled(pending)
-            } footer: { Text("Destinations are advisory. Saving asks the computer to check the saved agent's grants, connection, secrets and transfer limits. Ask is answered only by a human.") }
+            } footer: { Text("Destinations are suggestions. On Save, the computer checks permissions, connection, secrets and transfer limits. Only a person can answer Ask.") }
             if let result { CompanionHandoffResultSection(result: result) }
         }
         .pickerStyle(.menu)

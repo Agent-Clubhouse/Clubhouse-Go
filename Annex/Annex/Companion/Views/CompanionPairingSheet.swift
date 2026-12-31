@@ -65,7 +65,7 @@ struct CompanionPairingSheet: View {
                     VStack(alignment: .leading, spacing: 12) {
                         Image(systemName: "desktopcomputer.and.arrow.down").font(.largeTitle).foregroundStyle(Color.accentColor)
                         Text("Bring your computer along").font(.title2.weight(.semibold))
-                        Text("Open Clubhouse on your computer, then go to Settings → Annex to find its address, identity, and pairing PIN.")
+                        Text("In Clubhouse on your computer, open Settings → Annex for the address, identity and PIN.")
                             .font(.subheadline).foregroundStyle(.secondary)
                     }.padding(.vertical, 12)
                 }.listRowBackground(Color.clear)
@@ -78,7 +78,7 @@ struct CompanionPairingSheet: View {
                     }
                     .buttonStyle(.glassProminent).companionProminentLabel().controlSize(.large)
                 } footer: {
-                    Text("Clubhouse shows the code in Settings → Annex. You can also scan it with the Camera app. Or pair manually below.")
+                    Text("Find the code in Clubhouse under Settings → Annex. The Camera app works too, or pair manually below.")
                 }
                 .listRowBackground(Color.clear)
                 Section("Nearby computers") {
@@ -86,7 +86,7 @@ struct CompanionPairingSheet: View {
                         Label(discoveryError == nil ? "Looking for computers on your network…" : "Nearby discovery is unavailable", systemImage: "antenna.radiowaves.left.and.right")
                             .font(.subheadline).foregroundStyle(.secondary)
                         if discoveryError != nil {
-                            Text("Discovery may be blocked by Local Network access or by this network. Check iOS Settings, or enter the computer address and port below.")
+                            Text("Check Local Network access in iOS Settings, or enter the address and port below.")
                                 .font(.caption).foregroundStyle(.secondary)
                         }
                     }
@@ -96,7 +96,7 @@ struct CompanionPairingSheet: View {
                             discovery.stop(); discovery.start()
                         }
                     }
-                    Text("Nearby names are unverified. Tailscale peers and networks that block multicast may need manual entry.").font(.caption).foregroundStyle(.secondary)
+                    Text("Nearby names aren't verified. Tailscale and some networks need manual entry.").font(.caption).foregroundStyle(.secondary)
                     ForEach(nearby) { host in
                         Button {
                             CompanionUIActions.record(.selectDesktop, on: .pairing)
@@ -135,7 +135,7 @@ struct CompanionPairingSheet: View {
                         .font(.callout.monospaced()).textInputAutocapitalization(.never).autocorrectionDisabled()
                     Toggle("These fingerprints match my computer", isOn: $verified.recording(.trustDesktop, on: .pairing))
                 } header: { Text("Verify your computer") } footer: {
-                    Text("Compare both fingerprints with the values shown on the computer. A network name alone does not prove its identity.")
+                    Text("Match both fingerprints with the computer. A network name alone doesn't prove identity.")
                 }
                 Section {
                     CompanionDeviceNameField(preferences: runtime.preferences)
@@ -144,7 +144,7 @@ struct CompanionPairingSheet: View {
                     SecureField("Pairing PIN", text: $pin).keyboardType(.numberPad).textContentType(.oneTimeCode).focused($focused, equals: .pin)
                     Toggle("Remember this computer", isOn: $remember.recording(.toggleRememberDesktop, on: .pairing))
                 } header: { Text("Connect") } footer: {
-                    Text("Pairing lets this device control Clubhouse agents on your computer. " + (remember ? "Remembering saves access in this device's Keychain and keeps this device paired on your computer." : "This device keeps access in memory until the app closes. End the pairing in Computers & settings to revoke computer session trust; otherwise it remains until the computer disconnects or Annex stops."))
+                    Text("Pairing lets this device control agents on your computer. " + (remember ? "Access is saved in this device's Keychain, and your computer stays paired." : "This device forgets access when the app closes. The computer still trusts it until you end pairing in Computers & settings, disconnect it there, or Annex stops."))
                 }
                 if let error { Section { Label(error, systemImage: "exclamationmark.triangle").foregroundStyle(.red) } }
             }
