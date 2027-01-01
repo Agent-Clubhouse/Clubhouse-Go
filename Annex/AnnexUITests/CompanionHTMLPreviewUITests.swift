@@ -177,6 +177,34 @@ import CryptoKit
         app.alerts.buttons["OK"].tap()
         XCTAssertTrue(report.exists)
     }
+    func testOpenPreviewReturnsWorkingAfterTheAppIsBackgrounded() {
+        let app = launchApp(["--companion-preview", "--companion-preview-content-acceptance", "--companion-preview-html-siblings", "--companion-preview-html-sandbox"], attempts: 1)
+        let river = app.descendants(matching: .any).matching(identifier: "agent-preview-studio-river").firstMatch
+        XCTAssertTrue(scrollUntilExists(river, in: app) && scrollTo(river, in: app))
+        waitAndTap(river, until: app.descendants(matching: .any).matching(identifier: "companion-composer").firstMatch)
+        let chip = app.buttons.matching(identifier: "companion-content-link").matching(NSPredicate(format: "label CONTAINS %@", "report.html")).firstMatch
+        XCTAssertTrue(chip.waitForExistence(timeout: 10)); XCTAssertTrue(revealChatChip(chip, in: app))
+        let report = app.navigationBars["report.html"]
+        tapChatChip(chip, until: report, in: app)
+        let page = app.webViews.firstMatch, stopped = app.staticTexts["companion-html-unavailable"]
+        XCTAssertTrue(page.staticTexts["Picture loaded"].waitForExistence(timeout: 15))
+        for round in 1...2 {
+            XCUIDevice.shared.press(.home)
+            XCTAssertTrue(app.wait(for: .runningBackground, timeout: 10) || app.state == .runningBackgroundSuspended)
+            // Longer than the page's five-second limit, which must not count time away.
+            Thread.sleep(forTimeInterval: round == 1 ? 7 : 1)
+            app.activate()
+            XCTAssertTrue(app.wait(for: .runningForeground, timeout: 10))
+            XCTAssertTrue(page.staticTexts["Picture loaded"].waitForExistence(timeout: 15), "The page and its picture load again, round \(round)")
+            XCTAssertTrue(report.exists)
+            XCTAssertFalse(stopped.exists)
+        }
+        capture(app, "Saved page after returning to the app")
+        Thread.sleep(forTimeInterval: 6)
+        XCTAssertFalse(stopped.exists, "The reloaded page keeps answering")
+        page.links["Read verification"].tap()
+        XCTAssertTrue(app.navigationBars["verification.txt"].waitForExistence(timeout: 10), "The reloaded page is interactive")
+    }
     func testFileInputNeverOpensTheNativeFileChooser() {
         let app = launchGallery(); open("file-input-probe.html", app: app)
         let file = app.webViews.descendants(matching: .any).matching(NSPredicate(format: "label == %@", "Choose file for probe")).firstMatch

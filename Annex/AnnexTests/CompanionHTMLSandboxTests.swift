@@ -1,4 +1,5 @@
 import XCTest
+import SwiftUI
 import WebKit
 @testable import ClubhouseGo
 
@@ -192,6 +193,59 @@ import WebKit
         XCTAssertTrue(coordinator?.retired == true)
         XCTAssertNil(coordinator?.document.data)
         XCTAssertTrue(reason?.contains("Source remains available") == true)
+    }
+    func testLostProcessRetiresThePageBeforeAskingForRecovery() async throws {
+        var ended: [String] = []
+        let coordinator = CompanionHTMLSandbox.Coordinator(stopped: { XCTFail("A lost process is not a stop: \($0)") }, terminated: { [weak self] in
+            XCTAssertTrue(self?.coordinator?.retired == true, "Recovery may only start once the old page is gone")
+            XCTAssertNil(self?.coordinator?.document.data)
+            ended.append($0)
+        })
+        let view = CompanionHTMLSandbox.makeWebView(coordinator: coordinator)
+        self.coordinator = coordinator; webView = view
+        loadProbe = CompanionHTMLNativeLoadProbe(view: view, coordinator: coordinator)
+        coordinator.update(source: "<h1>Lost page</h1>")
+        try await XCTUnwrap(loadProbe).waitForFinish()
+        coordinator.webViewWebContentProcessDidTerminate(view)
+        coordinator.webViewWebContentProcessDidTerminate(view)
+        XCTAssertEqual(ended, ["Page stopped: WebKit ended this preview. Source remains available."])
+        XCTAssertTrue(view.navigationDelegate === CompanionHTMLSandbox.RetiredDelegate.shared)
+    }
+    func testRecoveryIsBoundedAndNeverClearsARealStop() {
+        let start = ContinuousClock.now
+        func at(_ seconds: Int) -> ContinuousClock.Instant { start.advanced(by: .seconds(seconds)) }
+        var life = CompanionHTMLPreviewLife()
+        life.processEnded("ended", now: at(0))
+        XCTAssertNil(life.reason); XCTAssertEqual(life.mount, 1)
+        life.processEnded("ended", now: at(10))
+        XCTAssertEqual(life.reason, "ended", "A page that soon dies again stays stopped"); XCTAssertEqual(life.mount, 1)
+        for phase in [ScenePhase.inactive, .background, .inactive, .active] { life.change(to: phase) }
+        XCTAssertEqual(life.reason, "ended", "Leaving the app must not clear a real stop")
+        life.retry()
+        XCTAssertNil(life.reason)
+
+        var slow = CompanionHTMLPreviewLife()
+        for index in 0...CompanionHTMLPreviewLife.maximumRecoveries { slow.processEnded("ended", now: at(index * 120)) }
+        XCTAssertEqual(slow.reason, "ended", "A slow crash loop must end too")
+        XCTAssertEqual(slow.mount, CompanionHTMLPreviewLife.maximumRecoveries)
+
+        var opened = CompanionHTMLPreviewLife()
+        opened.change(to: .active)
+        XCTAssertEqual(opened, CompanionHTMLPreviewLife(), "Opening in an active app changes nothing")
+
+        var resting = CompanionHTMLPreviewLife()
+        resting.change(to: .inactive); resting.change(to: .active)
+        XCTAssertEqual(resting.mount, 0, "A brief interruption keeps the same page")
+        resting.change(to: .inactive); resting.processEnded("ended", now: at(0))
+        XCTAssertEqual(resting.mount, 0); XCTAssertNil(resting.reason)
+        resting.change(to: .active)
+        XCTAssertEqual(resting.mount, 1, "A page lost while inactive comes back with the app")
+        resting.change(to: .background); resting.processEnded("ended", now: at(1))
+        XCTAssertTrue(resting.suspended); XCTAssertNil(resting.reason)
+        resting.change(to: .inactive)
+        XCTAssertTrue(resting.suspended, "Nothing runs until the app is active again")
+        resting.change(to: .active)
+        XCTAssertFalse(resting.suspended); XCTAssertEqual(resting.mount, 2)
     }
 
     func testNativeNavigationGuardRejectsAllSubsequentLoads() async throws {

@@ -344,6 +344,72 @@ import WebKit
         XCTAssertLessThan(cancelled.duration(to: .now), .seconds(5))
         XCTAssertEqual(renders, 1)
     }
+    func testACardCutShortByTheBackgroundRendersAfterTheAppReturns() async throws {
+        let box = PipelineStateBox()
+        var epoch: Int? = 0
+        var reads = 0, renders = 0
+        let request = Task {
+            await box.load(revision: box.state.revision, read: { reads += 1; return box.card }, render: {
+                renders += 1
+                if renders == 1 { epoch = nil; return nil }
+                return Data([7])
+            }, appEpoch: { epoch })
+        }
+        try await waitUntilMet("The first render") { renders == 1 }
+        try await Task.sleep(for: .milliseconds(600))
+        XCTAssertEqual(renders, 1, "Nothing renders in the background"); XCTAssertEqual(reads, 1)
+        XCTAssertTrue(box.state.ready.isEmpty, "An interrupted render is not remembered as the card's result")
+        let lease = try XCTUnwrap(box.state.begin(box.key), "The lease must be free while the app is away")
+        box.state.abandon(lease)
+        epoch = 1
+        let result = await request.value
+        XCTAssertEqual(result, Data([7]))
+        XCTAssertEqual(renders, 2)
+        XCTAssertEqual(box.state.cachedSnapshot(for: box.key), Data([7]))
+    }
+    func testAWaitingCardDoesNotTakeTheLeaseInTheBackground() async throws {
+        let box = PipelineStateBox()
+        let lease = try XCTUnwrap(box.state.begin(box.key))
+        var epoch: Int? = 0
+        var reads = 0
+        let waiter = Task {
+            await box.load(revision: box.state.revision, read: { reads += 1; return box.card }, appEpoch: { epoch })
+        }
+        try await Task.sleep(for: .milliseconds(150))
+        epoch = nil
+        box.state.abandon(lease)
+        try await Task.sleep(for: .milliseconds(400))
+        XCTAssertEqual(reads, 0, "A second card for the same file must not read in the background")
+        let free = try XCTUnwrap(box.state.begin(box.key)); box.state.abandon(free)
+        epoch = 1
+        let result = await waiter.value
+        XCTAssertEqual(result, Data([7])); XCTAssertEqual(reads, 1)
+    }
+    func testACardWaitingInTheBackgroundEndsWhenItsScopeDoes() async throws {
+        let box = PipelineStateBox()
+        let request = Task {
+            await box.load(revision: box.state.revision, read: { XCTFail("No reads in the background"); return nil }, appEpoch: { nil })
+        }
+        try await Task.sleep(for: .milliseconds(300))
+        box.state.activate("replacement")
+        let result = await request.value
+        XCTAssertNil(result)
+    }
+    func testEnteringTheBackgroundEndsARealRenderWithoutCachingIt() async throws {
+        let path = "background-" + UUID().uuidString, source = "<p>Background</p>"
+        let before = try XCTUnwrap(CompanionHTMLThumbnail.visibleAppEpoch)
+        var interrupted: CompanionHTMLSandbox.Coordinator?
+        let snapshot = await CompanionHTMLThumbnail.render(path: path, source: source, dark: false, afterAdmission: {
+            interrupted = $0
+            CompanionHTMLThumbnail.appEnteredBackground()
+        })
+        XCTAssertNil(snapshot)
+        XCTAssertEqual(interrupted?.retired, true); XCTAssertNil(interrupted?.document.data)
+        XCTAssertNotEqual(CompanionHTMLThumbnail.visibleAppEpoch, before)
+        XCTAssertNil(CompanionHTMLThumbnail.cache[CompanionHTMLThumbnail.key(path: path, source: source, dark: false)])
+        let again = await CompanionHTMLThumbnail.render(path: path, source: source, dark: false, timeout: 15, launchTimeout: 30)
+        XCTAssertNotNil(again, "The next render starts cleanly")
+    }
     func testForegroundAdmissionChangesTheIdleEpoch() throws {
         let before = try XCTUnwrap(CompanionHTMLThumbnail.idleForegroundEpoch)
         let foreground = CompanionHTMLSandbox.Coordinator(stopped: { XCTFail($0) })
@@ -404,11 +470,12 @@ import WebKit
               render: @escaping @MainActor () async -> Data? = { Data([7]) },
               isCurrent: @escaping @MainActor () -> Bool = { true },
               retryDelay: Duration = .milliseconds(10), retryWindow: Duration = .seconds(20),
-              foregroundEpoch: @escaping @MainActor () -> Int? = { 0 }) async -> Data? {
+              foregroundEpoch: @escaping @MainActor () -> Int? = { 0 },
+              appEpoch: @escaping @MainActor () -> Int? = { 0 }) async -> Data? {
         await CompanionHTMLThumbnailRequestPipeline.load(reference: reference, dark: false, scope: "fixture",
             state: Binding(get: { self.state }, set: { self.state = $0 }), revision: revision,
             isCurrent: isCurrent, read: read, render: { _, _, _, _ in await render() },
-            retryDelay: retryDelay, retryWindow: retryWindow, foregroundEpoch: foregroundEpoch)
+            retryDelay: retryDelay, retryWindow: retryWindow, foregroundEpoch: foregroundEpoch, appEpoch: appEpoch)
     }
 }
 

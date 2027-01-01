@@ -1,4 +1,6 @@
 import XCTest
+import SwiftUI
+import Observation
 import WebKit
 @testable import ClubhouseGo
 
@@ -17,10 +19,13 @@ import WebKit
     private var schemeProbe: SchemeProbe?
     private var closeWindow: (@MainActor () -> Void)?
     private var opened: [Result<String, any Error>] = []
+    private var window: UIWindow?
 
     override func tearDown() async throws {
         coordinator?.retire(); coordinator = nil; probe = nil; schemeProbe = nil
-        closeWindow?(); closeWindow = nil; opened = []
+        // SwiftUI can hold a closed window's page a little longer, and only one preview may be open at a time.
+        page().flatMap(owner)?.retire()
+        closeWindow?(); closeWindow = nil; window = nil; opened = []
         try await super.tearDown()
     }
 
@@ -149,6 +154,172 @@ import WebKit
         try await CompanionMediaSyntheticFixtures.steadyH264(frames: 20, bitRate: 150_000, fps: 20, to: clip)
         desktop.add("clip.mp4", kind: "video", type: "video/mp4", bytes: try Data(contentsOf: clip))
         return desktop
+    }
+
+    /// The app's own preview, with the app's phase and connection in the test's hands.
+    private func open(_ model: PreviewModel) throws {
+        let scene = try XCTUnwrap(UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first)
+        let previous = scene.windows.first(where: \.isKeyWindow)
+        let window = UIWindow(windowScene: scene)
+        window.rootViewController = UIHostingController(rootView: PreviewHarness(model: model))
+        window.makeKeyAndVisible()
+        self.window = window
+        closeWindow = { window.isHidden = true; window.rootViewController = nil; previous?.makeKey() }
+    }
+    private func page() -> WKWebView? {
+        func find(_ view: UIView) -> WKWebView? { (view as? WKWebView) ?? view.subviews.lazy.compactMap(find).first }
+        return window?.rootViewController?.view.flatMap(find)
+    }
+    private func owner(of view: WKWebView) -> CompanionHTMLSandbox.Coordinator? { view.navigationDelegate as? CompanionHTMLSandbox.Coordinator }
+    /// A live page other than `old`, with its script, stylesheet and picture all working.
+    private func workingPage(replacing old: WKWebView? = nil) async throws -> WKWebView {
+        for _ in 0..<600 {
+            if let view = page(), view !== old, owner(of: view)?.hasCommitted == true,
+               // A page can be replaced while it answers, so a failed answer only means look again.
+               (try? await run(Self.companionState, in: view)) == "null|Ready|rgb(1, 2, 3)|64" { return view }
+            try await Task.sleep(for: .milliseconds(50))
+        }
+        let state = if let view = page() { try? await run(Self.companionState, in: view) } else { String?.none }
+        XCTFail("The page and its companion files never worked: \(state ?? "no page")")
+        throw URLError(.cannotLoadFromNetwork)
+    }
+    private static let companionState = """
+    return [origin, document.getElementById('status')?.textContent,
+      getComputedStyle(document.getElementById('status') ?? document.body).color, document.getElementById('picture')?.naturalWidth].join('|')
+    """
+    /// Ends the real WebContent process, as iOS does when it needs the memory. The simulator lets the app signal it.
+    private func endProcess(of view: WKWebView) throws {
+        let key = "_webProcessIdentifier"
+        try XCTSkipUnless(view.responds(to: NSSelectorFromString(key)), "This WebKit doesn't name its process")
+        let process = try XCTUnwrap(view.value(forKey: key) as? NSNumber).int32Value
+        XCTAssertGreaterThan(process, 0)
+        XCTAssertEqual(kill(process, SIGKILL), 0, "errno \(errno)")
+    }
+    private func companionModel() -> (PreviewModel, Desktop) {
+        let desktop = Desktop()
+        desktop.add("app.js", kind: "text", type: nil, text: "window.score = 0; document.getElementById('status').textContent = 'Ready';")
+        desktop.add("report.css", kind: "text", type: nil, text: "#status{color:rgb(1, 2, 3)}")
+        desktop.add("open.png")
+        return (PreviewModel(source: """
+        <link rel="stylesheet" href="report.css"><p id="status">Waiting</p><img id="picture" src="open.png"><script src="app.js"></script>
+        """, siblings: desktop.source), desktop)
+    }
+
+    func testInactiveKeepsThePageAndBackgroundReloadsItWithItsFiles() async throws {
+        try await CompanionHTMLWebKitTestSupport.warmUpIfNeeded(in: self)
+        let (model, desktop) = companionModel()
+        try open(model)
+        let first = try await workingPage()
+        let firstOwner = try XCTUnwrap(owner(of: first)), firstURL = first.url
+        _ = try await run("window.score = 7; return ''", in: first)
+
+        model.phase = .inactive
+        try await waitUntilMet("The page to rest") { firstOwner.paused }
+        model.phase = .active
+        try await waitUntilMet("The page to resume") { !firstOwner.paused && firstOwner.heartbeat != nil }
+        XCTAssertTrue(page() === first)
+        let score = try await run("return String(window.score)", in: first)
+        XCTAssertEqual(score, "7", "A brief interruption keeps the page's state")
+
+        model.phase = .inactive; try await Task.sleep(for: .milliseconds(100))
+        model.phase = .background
+        try await waitUntilMet("The page to go away") { self.page() == nil }
+        XCTAssertTrue(firstOwner.retired)
+        XCTAssertNil(firstOwner.document.data); XCTAssertNil(firstOwner.document.origin)
+        XCTAssertEqual(firstOwner.document.siblingRequestCount, 0)
+        let reads = desktop.read.count
+        // The app is active again before its computer is.
+        model.connected = false
+        model.phase = .inactive; try await Task.sleep(for: .milliseconds(100))
+        XCTAssertNil(page(), "Nothing runs until the app is active")
+        model.phase = .active
+        try await waitUntilMet("A new page") { self.page().flatMap { self.owner(of: $0) }?.hasCommitted == true }
+        try await Task.sleep(for: .milliseconds(500))
+        XCTAssertEqual(desktop.read.count, reads, "Files wait for the computer instead of failing")
+        model.connected = true
+        let second = try await workingPage(replacing: first)
+        XCTAssertNotEqual(second.url, firstURL, "A new throwaway origin")
+        XCTAssertFalse(second.configuration.websiteDataStore === first.configuration.websiteDataStore)
+        XCTAssertFalse(second.configuration.websiteDataStore.isPersistent)
+        XCTAssertGreaterThan(desktop.read.count, reads, "Nothing is kept from the old page")
+    }
+
+    func testAPageOpenedInTheBackgroundWaitsForTheApp() async throws {
+        try await CompanionHTMLWebKitTestSupport.warmUpIfNeeded(in: self)
+        let (model, desktop) = companionModel()
+        model.phase = .background
+        try open(model)
+        for phase in [ScenePhase.background, .inactive] {
+            model.phase = phase
+            for _ in 0..<10 {
+                try await Task.sleep(for: .milliseconds(50))
+                XCTAssertNil(page(), "No page, so no script, may exist before the app is active")
+            }
+        }
+        XCTAssertTrue(desktop.resolved.isEmpty); XCTAssertTrue(desktop.read.isEmpty)
+        model.phase = .active
+        let view = try await workingPage()
+        XCTAssertEqual(owner(of: view)?.paused, false)
+    }
+    func testAPageOpenedWhileInactiveStartsWithItsLimitsPaused() async throws {
+        try await CompanionHTMLWebKitTestSupport.warmUpIfNeeded(in: self)
+        let (model, _) = companionModel()
+        model.phase = .inactive
+        try open(model)
+        let view = try await workingPage()
+        let coordinator = try XCTUnwrap(owner(of: view))
+        XCTAssertTrue(coordinator.paused)
+        XCTAssertNil(coordinator.setupWatchdog); XCTAssertNil(coordinator.watchdog)
+        XCTAssertNil(coordinator.heartbeat); XCTAssertNil(coordinator.pendingProbe)
+        model.phase = .active
+        try await waitUntilMet("The page's checks to start") { !coordinator.paused && coordinator.heartbeat != nil }
+        XCTAssertTrue(page() === view, "Becoming active keeps the same page")
+    }
+
+    func testALostProcessReloadsOnceAndThenStaysStopped() async throws {
+        try await CompanionHTMLWebKitTestSupport.warmUpIfNeeded(in: self)
+        let (model, _) = companionModel()
+        try open(model)
+        let first = try await workingPage()
+        let firstOwner = try XCTUnwrap(owner(of: first)), firstURL = first.url
+        try endProcess(of: first)
+        let second = try await workingPage(replacing: first)
+        XCTAssertTrue(firstOwner.retired); XCTAssertNil(firstOwner.document.data)
+        XCTAssertNotEqual(second.url, firstURL)
+        XCTAssertFalse(second.configuration.websiteDataStore === first.configuration.websiteDataStore)
+
+        let secondOwner = try XCTUnwrap(owner(of: second))
+        try endProcess(of: second)
+        try await waitUntilMet("The page to stay stopped") { secondOwner.retired && self.page() == nil }
+        for phase in [ScenePhase.inactive, .background, .inactive, .active] {
+            model.phase = phase; try await Task.sleep(for: .milliseconds(100))
+        }
+        try await Task.sleep(for: .milliseconds(500))
+        XCTAssertNil(page(), "Coming back to the app must not restart a page that keeps dying")
+    }
+
+    func testFilesWaitOnceForAReconnectButNotForARefusal() async throws {
+        var connected = false, asked = 0
+        let source = CompanionHTMLSiblingSource(document: "index.html", windows: false, resolve: { _ in
+            asked += 1
+            if asked == 1 { connected = false; throw CompanionServiceError.unavailable("Connection lost") }
+            return .missing
+        }, read: { _, _ in asked += 1; throw CompanionHTMLSiblingError.refused })
+        let waiting = source.afterReconnecting(until: .now.advanced(by: .seconds(10)), connected: { connected })
+        let request = Task { try await waiting.resolve("index.html") }
+        try await Task.sleep(for: .milliseconds(300))
+        XCTAssertEqual(asked, 0)
+        connected = true
+        try await waitUntilMet("The request the reconnect cut off") { asked == 1 }
+        connected = true
+        _ = try await request.value
+        XCTAssertEqual(asked, 2)
+        do { _ = try await waiting.read("x.js") { _ in }; XCTFail("Refused") } catch { XCTAssertEqual(error as? CompanionHTMLSiblingError, .refused) }
+        XCTAssertEqual(asked, 3, "A refusal is never repeated")
+        connected = false
+        let late = source.afterReconnecting(until: .now, connected: { connected }), started = ContinuousClock.now
+        for _ in 0..<5 { _ = try? await late.read("x.js") { _ in } }
+        XCTAssertLessThan(started.duration(to: .now), .seconds(2), "Files don't wait in turn for a computer that stays offline")
     }
 
     func testWithoutSiblingsThePageStaysASingleDocument() async throws {
@@ -403,5 +574,24 @@ import WebKit
         XCTAssertEqual(loaded, "76")
         XCTAssertLessThanOrEqual(desktop.mostReading, CompanionHTMLSiblingLimits.concurrentReads)
         XCTAssertFalse(coordinator?.retired == true)
+    }
+}
+
+@Observable @MainActor private final class PreviewModel {
+    let content: CompanionContent
+    let siblings: CompanionHTMLSiblingSource
+    var phase = ScenePhase.active
+    var connected = true
+    init(source: String, siblings: CompanionHTMLSiblingSource) {
+        content = .init(kind: "text", name: "index.html", mimeType: "text/html", text: source)
+        self.siblings = siblings
+    }
+}
+
+@MainActor private struct PreviewHarness: View {
+    let model: PreviewModel
+    var body: some View {
+        CompanionHTMLFileView(content: model.content, siblings: model.siblings, connected: { model.connected })
+            .environment(\.scenePhase, model.phase)
     }
 }
