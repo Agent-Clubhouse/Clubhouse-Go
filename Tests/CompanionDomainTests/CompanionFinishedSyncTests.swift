@@ -84,44 +84,19 @@ struct CompanionFinishedMergeTests {
         #expect(merged[1].detail == "From the desktop", "No duplicate, and the desktop's entry is kept")
     }
 
-    @Test func simultaneousExitsKeepDesktopOrderAndReverseLocalTies() {
-        let desktop = [run("x", minutesAgo: 10), run("y", minutesAgo: 2), run("x", minutesAgo: 10), run("z", minutesAgo: 30)]
-        var undated = exited("undated", minutesAgo: 20)
-        undated.lastActivity = nil
-        var first = exited("repeat", minutesAgo: 20)
-        first.subtitle = "first"
-        var second = first
-        second.subtitle = "second"
-        let agents = [
-            exited("tie1", minutesAgo: 5), exited("future", minutesAgo: -5), first,
-            exited("tie2", minutesAgo: 5), undated, exited("old", minutesAgo: 40),
-            exited("x", minutesAgo: 0), second, exited("sameAsZ", minutesAgo: 30)
-        ]
-        let merged = CompanionFinishedRuns.merged(desktop: desktop, exited: agents, dismissed: [], now: now)
-        #expect(merged.map(\.title) == [
-            "Local undated", "Local future", "Local tie2", "Local tie1",
-            "Mission x", "Mission y", "Mission x", "second", "first", "Local sameAsZ", "Mission z", "Local old"
-        ])
-        #expect(merged.prefix(2).allSatisfy { $0.completedAt == now })
-    }
+    @Test func onlyDesktopTargetsSuppressLocalCopies() {
+        let desktop = [run("same", minutesAgo: 10), run("café", minutesAgo: 3)]
+        let listed = exited("cafe\u{301}", minutesAgo: 1)
+        #expect(CompanionFinishedRuns.merged(desktop: desktop, exited: [listed], dismissed: [], now: now) == desktop)
 
-    @Test(arguments: [false, true]) func unorderedDatesMatchIndividualInsertions(local: Bool) {
-        let nan = Date(timeIntervalSinceReferenceDate: .nan)
-        var undefined = run("nan", minutesAgo: 0)
-        undefined.completedAt = nan
-        let desktop = [run("a", minutesAgo: 10), undefined, run("b", minutesAgo: 30)]
-        var agents = [exited("c", minutesAgo: 20), exited("d", minutesAgo: 5), exited("e", minutesAgo: 40)]
-        if local {
-            agents[0].lastActivity = nan
-            agents[2].lastActivity = nan
-        }
-        var expected = desktop.map { ($0.target.agentID, $0.completedAt) }
-        for agent in agents {
-            let date = min(agent.lastActivity ?? now, now)
-            expected.insert((agent.id.agentID, date), at: expected.firstIndex { $0.1 <= date } ?? expected.endIndex)
-        }
-        let merged = CompanionFinishedRuns.merged(desktop: desktop, exited: agents, dismissed: [], now: now)
-        #expect(merged.map(\.target.agentID) == expected.map(\.0))
+        var other = exited("same", minutesAgo: 2)
+        other.id.projectID = "elsewhere"
+        var repeated = other
+        repeated.subtitle = "Later arrival"
+        let hidden = exited("hidden", minutesAgo: 1)
+        let merged = CompanionFinishedRuns.merged(desktop: desktop, exited: [other, hidden, listed, repeated],
+                                                  dismissed: [hidden.id], now: now)
+        #expect(merged.map(\.title) == ["Later arrival", "Local same", "Mission same", "Mission café"])
     }
 
     @Test func agentsDismissedOnThePhoneStayOut() {

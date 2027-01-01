@@ -68,47 +68,16 @@ enum CompanionFinishedRuns {
     /// desktop hasn't listed yet (its snapshot follows the exit). For an agent in both, the desktop's entry wins.
     /// Agents dismissed on this phone stay out.
     static func merged(desktop: [CompanionFinishedRun], exited agents: [CompanionAgent], dismissed: Set<CompanionTarget>, now: Date) -> [CompanionFinishedRun] {
-        // Most refreshes have no new exits. A single agent needs only a direct lookup.
-        lazy var listed = Set(desktop.lazy.map(\.target))
-        typealias Exit = (index: Int, completedAt: Date)
-        var exits: [Exit] = []
-        // Collect in reverse so a stable sort puts later arrivals first on ties.
-        for index in agents.indices.reversed() where hasFinished(agents[index]) {
-            let id = agents[index].id
-            if agents.count == 1 ? desktop.contains(where: { $0.target == id }) : listed.contains(id) { continue }
-            if dismissed.contains(id) { continue }
-            exits.append((index, min(agents[index].lastActivity ?? now, now)))
+        var runs = desktop
+        for agent in agents where hasFinished(agent) && !dismissed.contains(agent.id) {
+            // The desktop keeps up to 50 runs. Check only those rows, so local exits never hide each other.
+            if desktop.contains(where: { $0.target == agent.id }) { continue }
+            // The desktop stamps the run when it exits; its last activity is that moment.
+            let completedAt = min(agent.lastActivity ?? now, now)
+            let run = CompanionFinishedRun(target: agent.id, name: agent.name, mission: agent.subtitle, exitCode: agent.exitCode,
+                                           status: agent.status, completedAt: completedAt)
+            runs.insert(run, at: runs.firstIndex { $0.completedAt <= completedAt } ?? runs.endIndex)
         }
-
-        func run(_ exit: Exit) -> CompanionFinishedRun {
-            let agent = agents[exit.index]
-            return .init(target: agent.id, name: agent.name, mission: agent.subtitle, exitCode: agent.exitCode,
-                         status: agent.status, completedAt: exit.completedAt)
-        }
-
-        // One insertion needs no sort. For unordered dates, insert in the original agent order.
-        guard exits.count > 1, !exits.contains(where: { $0.completedAt.timeIntervalSinceReferenceDate.isNaN }) else {
-            var runs = desktop
-            for exit in exits.reversed() {
-                runs.insert(run(exit), at: runs.firstIndex { $0.completedAt <= exit.completedAt } ?? runs.endIndex)
-            }
-            return runs
-        }
-
-        // Each exit belongs before the first equal or older desktop row. For an older
-        // exit that position can only move forward, even if the desktop is unsorted.
-        exits.sort { $0.completedAt > $1.completedAt }
-        var runs: [CompanionFinishedRun] = []
-        runs.reserveCapacity(desktop.count + exits.count)
-        var next = 0
-        for exit in exits {
-            while next < desktop.count, !(desktop[next].completedAt <= exit.completedAt) {
-                runs.append(desktop[next])
-                next += 1
-            }
-            runs.append(run(exit))
-        }
-        runs.append(contentsOf: desktop[next...])
         return runs
     }
 }
