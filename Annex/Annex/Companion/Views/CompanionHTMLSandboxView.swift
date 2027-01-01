@@ -11,12 +11,16 @@ import WebKit
     var onZoomScaleChange: (@MainActor @Sendable (CGFloat) -> Void)? = nil
     /// Files beside the page, for a page opened from the desktop. Without it the page is a single document.
     var siblings: Siblings? = nil
+    /// WebKit ended the page's process. The page is already retired; without this, `stopped` is told instead.
+    var terminated: (@MainActor (String) -> Void)? = nil
+    /// The app is inactive, so iOS may freeze the page. Its time limits hold still until the app is active again.
+    var paused = false
     struct Siblings {
         let source: CompanionHTMLSiblingSource
         /// A link the person tapped, resolved to a real desktop path inside the page's folder. The page itself never navigates.
         let open: @MainActor (Result<String, any Error>) -> Void
     }
-    func makeCoordinator() -> Coordinator { Coordinator(ownerID: ownerID, stopped: stopped, onZoomScaleChange: onZoomScaleChange, siblings: siblings) }
+    func makeCoordinator() -> Coordinator { Coordinator(ownerID: ownerID, stopped: stopped, terminated: terminated, onZoomScaleChange: onZoomScaleChange, siblings: siblings) }
     func makeUIView(context: Context) -> WKWebView { Self.makeWebView(coordinator: context.coordinator) }
     static func configureZoom(on scrollView: UIScrollView) {
         let minScale = CGFloat(CompanionHTMLZoom.minimumScale)
@@ -66,6 +70,7 @@ import WebKit
             context.coordinator.lastZoomResetToken = zoomResetToken
             context.coordinator.resetZoom(animated: true)
         }
+        context.coordinator.setPaused(paused)
         context.coordinator.update(source: source)
     }
     static func dismantleUIView(_ view: WKWebView, coordinator: Coordinator) { coordinator.retire() }
@@ -176,6 +181,7 @@ import WebKit
         let document: Document
         weak var webView: WKWebView?
         let stopped: @MainActor (String) -> Void
+        private let terminated: (@MainActor (String) -> Void)?
         var onZoomScaleChange: (@MainActor @Sendable (CGFloat) -> Void)?
         var lastZoomResetToken = 0
         private var lastReportedZoomScale: CGFloat = CGFloat(CompanionHTMLZoom.minimumScale)
@@ -191,8 +197,14 @@ import WebKit
         var awaitingCommit = false
         var hasCommitted = false
         var pendingProbe: UUID?
+        private(set) var paused = false
+        private var watchdogDeadline: ContinuousClock.Instant?
+        private var setupDeadline: ContinuousClock.Instant?
+        /// What was left of each limit when the app went inactive. Going inactive again never adds to it.
+        private var watchdogLeft: Duration?
+        private var setupLeft: Duration?
         var currentNavigation: WKNavigation?
-        static let setupWatchdogSeconds: Double = 15
+        nonisolated static let setupWatchdogSeconds: Double = 15
         var ruleIdentifiers: [String] = []
         private var appliedRules: [WKContentRuleList] = []
         typealias RuleCompiler = @MainActor (String, String) async throws -> WKContentRuleList?
@@ -206,12 +218,13 @@ import WebKit
         private(set) var openSibling: (@MainActor (Result<String, any Error>) -> Void)?
         private var siblingLink: Task<Void, Never>?
         init(ownerID: UUID = UUID(), stopped: @escaping @MainActor (String) -> Void,
+             terminated: (@MainActor (String) -> Void)? = nil,
              onZoomScaleChange: (@MainActor @Sendable (CGFloat) -> Void)? = nil,
              siblings: Siblings? = nil, stylesheets: CompanionHTMLStylesheets? = nil,
              compileRules: @escaping RuleCompiler = { identifier, source in
                  try await WKContentRuleListStore.default().compileContentRuleList(forIdentifier: identifier, encodedContentRuleList: source)
              }) {
-            self.ownerID = ownerID; self.stopped = stopped; self.onZoomScaleChange = onZoomScaleChange; self.compileRules = compileRules
+            self.ownerID = ownerID; self.stopped = stopped; self.terminated = terminated; self.onZoomScaleChange = onZoomScaleChange; self.compileRules = compileRules
             document = Document(siblings: siblings.map { CompanionHTMLSiblingLoader($0.source) }, stylesheets: stylesheets)
             openSibling = stylesheets == nil ? siblings?.open : nil
         }
@@ -308,28 +321,49 @@ import WebKit
             }
         }
         // Both watchdogs stay off `AnnexClock.after`: the deadline is fixed when armed, so a busy main actor can't extend it.
-        func armSetupWatchdog() {
-            setupWatchdog?.cancel()
+        func armSetupWatchdog(limit: Duration = .seconds(setupWatchdogSeconds)) {
+            setupWatchdog?.cancel(); setupWatchdog = nil
+            guard !paused else { setupLeft = limit; return }
             let generation = generation
-            let deadline = ContinuousClock.now.advanced(by: .seconds(Self.setupWatchdogSeconds))
+            let deadline = ContinuousClock.now.advanced(by: limit)
+            setupDeadline = deadline
             setupWatchdog = Task { [weak self] in
                 do { try await Task.sleep(until: deadline, clock: .continuous) } catch { return }
                 guard let self, !Task.isCancelled, !self.retired, self.generation == generation, self.awaitingCommit else { return }
                 self.stop("Page stopped: HTML preview setup did not complete within 15 seconds. Source remains available.")
             }
         }
-        func armWatchdog(probe: UUID) {
+        func armWatchdog(probe: UUID, limit: Duration = .seconds(CompanionHTMLPreviewPolicy.watchdogSeconds)) {
             watchdog?.cancel()
-            let deadline = ContinuousClock.now.advanced(by: .seconds(CompanionHTMLPreviewPolicy.watchdogSeconds))
+            let deadline = ContinuousClock.now.advanced(by: limit)
+            watchdogDeadline = deadline
             watchdog = Task { [weak self] in
                 do { try await Task.sleep(until: deadline, clock: .continuous) } catch { return }
                 guard let self, !Task.isCancelled, !self.retired, self.pendingProbe == probe else { return }
                 self.stop("Page stopped: the HTML preview did not respond within 5 seconds. Source remains available.")
             }
         }
+        /// While paused nothing is asked of the page and no limit runs. Afterwards an unanswered probe or unfinished
+        /// setup gets only the time it had left, so a hung page can't win a new deadline.
+        func setPaused(_ next: Bool) {
+            guard !retired, paused != next else { return }
+            paused = next
+            if next {
+                heartbeat?.cancel(); heartbeat = nil
+                if pendingProbe != nil { watchdogLeft = watchdogDeadline.map { ContinuousClock.now.duration(to: $0) } }
+                if awaitingCommit { setupLeft = setupDeadline.map { ContinuousClock.now.duration(to: $0) } }
+                watchdog?.cancel(); watchdog = nil
+                setupWatchdog?.cancel(); setupWatchdog = nil
+            } else {
+                if awaitingCommit, let setupLeft { armSetupWatchdog(limit: setupLeft) }
+                if let pendingProbe, let watchdogLeft { armWatchdog(probe: pendingProbe, limit: watchdogLeft) }
+                setupLeft = nil; watchdogLeft = nil
+                ping()
+            }
+        }
         func ping() {
             // A chat card with sibling files has a sandbox that refuses every script, this probe included. Its render has its own deadline.
-            guard !retired, hasCommitted, pendingProbe == nil, document.stylesheets?.assets.isEmpty != false, let webView else { return }
+            guard !retired, !paused, hasCommitted, pendingProbe == nil, document.stylesheets?.assets.isEmpty != false, let webView else { return }
             let probe = UUID(); pendingProbe = probe
             heartbeat?.cancel(); heartbeat = nil
             // Only an actual outstanding probe has a response deadline. A delayed idle
@@ -339,9 +373,12 @@ import WebKit
             // Commit/retire invalidate it before any late response can affect a new document.
             webView.evaluateJavaScript("globalThis.__clubhousePreviewRealtimeDisabled === true") { [weak self] result, error in
                 guard let self, !self.retired, self.pendingProbe == probe else { return }
+                // WebKit can fail this call before it reports the same lost process to the delegate.
+                if let error = error as? WKError, error.code == .webContentProcessTerminated { self.processEnded(); return }
                 guard error == nil, result as? Bool == true else { self.stop("HTML isolation checks failed. Source remains available."); return }
                 self.pendingProbe = nil
                 self.watchdog?.cancel(); self.watchdog = nil
+                guard !self.paused else { return }
                 self.heartbeat = AnnexClock.live.after(.seconds(1)) { [weak self] in self?.ping() }
             }
         }
@@ -371,7 +408,7 @@ import WebKit
             if !hasCommitted { self.webView(webView, didCommit: navigation) }
             else { ping() }
         }
-        func webViewWebContentProcessDidTerminate(_ webView: WKWebView) { stop("Page stopped: WebKit ended this preview. Source remains available.") }
+        func webViewWebContentProcessDidTerminate(_ webView: WKWebView) { processEnded() }
         func webView(_ webView: WKWebView, didFailProvisionalNavigation navigation: WKNavigation!, withError error: any Error) { stop("This HTML preview couldn't load in isolation. Source remains available.") }
         func webView(_ webView: WKWebView, decidePolicyFor navigationAction: WKNavigationAction, decisionHandler: @escaping (WKNavigationActionPolicy) -> Void) {
             guard !retired, !navigationAction.shouldPerformDownload, let initial = allowedInitial,
@@ -415,12 +452,19 @@ import WebKit
         func webView(_ webView: WKWebView, didReceive challenge: URLAuthenticationChallenge, completionHandler: @escaping (URLSession.AuthChallengeDisposition, URLCredential?) -> Void) {
             completionHandler(challenge.protectionSpace.authenticationMethod == NSURLAuthenticationMethodServerTrust ? .performDefaultHandling : .cancelAuthenticationChallenge, nil)
         }
+        private func processEnded() {
+            let reason = "Page stopped: WebKit ended this preview. Source remains available."
+            guard let terminated else { stop(reason); return }
+            guard !retired else { return }
+            retire(); terminated(reason)
+        }
         func stop(_ reason: String) { guard !retired else { return }; retire(); stopped(reason) }
         func retire() {
             guard !retired else { return }; retired = true
             generation = UUID(); watchdog?.cancel(); heartbeat?.cancel(); setupWatchdog?.cancel()
             zoomPublishTask?.cancel(); zoomPublishTask = nil; pendingZoomScale = nil; onZoomScaleChange = nil
             watchdog = nil; heartbeat = nil; setupWatchdog = nil
+            watchdogDeadline = nil; setupDeadline = nil; watchdogLeft = nil; setupLeft = nil
             pendingProbe = nil; currentNavigation = nil; awaitingCommit = false; hasCommitted = false
             if admitted, Self.active === self { Self.active = nil }
             admitted = false

@@ -154,6 +154,64 @@ import WebKit
         XCTAssertTrue(coordinator.retired)
         XCTAssertNil(coordinator.document.data)
     }
+    func testInactiveAppDoesNotStopAPageAndReturningResumesItsChecks() async throws {
+        var stopReason: String?
+        let coordinator = CompanionHTMLSandbox.Coordinator(stopped: { stopReason = $0 })
+        let view = CompanionHTMLSandbox.makeWebView(coordinator: coordinator)
+        let unmount = try await mount(view)
+        let probe = CompanionHTMLNativeLoadProbe(view: view, coordinator: coordinator)
+        defer { coordinator.retire(); unmount() }
+        coordinator.update(source: "<h1>Resting page</h1><script>window.score = 41</script>")
+        try await probe.waitForFinish()
+        // A page frozen by iOS leaves its probe unanswered. This one is busy past the whole five-second limit.
+        view.evaluateJavaScript("const end = Date.now() + 6500; while (Date.now() < end) {} true") { _, _ in }
+        coordinator.ping()
+        XCTAssertNotNil(coordinator.pendingProbe)
+        coordinator.setPaused(true)
+        XCTAssertNil(coordinator.heartbeat); XCTAssertNil(coordinator.watchdog)
+        try await Task.sleep(for: .milliseconds(7500))
+        XCTAssertFalse(coordinator.retired, stopReason ?? "")
+        XCTAssertNil(coordinator.heartbeat, "An answer that arrives while inactive must not start polling again")
+        coordinator.setPaused(false)
+        let resumed = await eventually { coordinator.heartbeat != nil }
+        XCTAssertTrue(resumed)
+        let score = try await view.evaluateJavaScript("++window.score") as? Int
+        XCTAssertEqual(score, 42, "The same running page survives the interruption")
+        XCTAssertNil(stopReason)
+    }
+    func testInactiveFlappingCannotRenewAHungPagesDeadline() async throws {
+        let stopped = expectation(description: "Hung page stops")
+        var reason = ""
+        let coordinator = CompanionHTMLSandbox.Coordinator(stopped: { reason = $0; stopped.fulfill() })
+        let view = CompanionHTMLSandbox.makeWebView(coordinator: coordinator)
+        let unmount = try await mount(view)
+        let probe = CompanionHTMLNativeLoadProbe(view: view, coordinator: coordinator)
+        defer { coordinator.retire(); unmount() }
+        coordinator.update(source: "<h1>Committed before the hang</h1>")
+        try await probe.waitForFinish()
+        _ = try await view.evaluateJavaScript("true")
+        let confirmed = await eventually { coordinator.heartbeat != nil }
+        XCTAssertTrue(confirmed)
+        coordinator.heartbeat?.cancel(); coordinator.heartbeat = nil
+        view.evaluateJavaScript("while (true) {}") { _, _ in }
+        coordinator.ping()
+        let original = try XCTUnwrap(coordinator.pendingProbe)
+        // Three active stretches of 1.5 s use 4.5 s of the limit; the pauses between them use none and give none back.
+        for _ in 0..<3 {
+            try await Task.sleep(for: .milliseconds(1500))
+            XCTAssertFalse(coordinator.retired)
+            coordinator.setPaused(true)
+            try await Task.sleep(for: .milliseconds(700))
+            XCTAssertFalse(coordinator.retired)
+            XCTAssertEqual(coordinator.pendingProbe, original)
+            coordinator.setPaused(false)
+        }
+        let resumed = ContinuousClock.now
+        await fulfillment(of: [stopped], timeout: 4)
+        XCTAssertLessThan(resumed.duration(to: .now), .milliseconds(1500), "Only the unused half second may remain")
+        XCTAssertTrue(reason.contains("5 seconds"))
+        XCTAssertTrue(coordinator.retired)
+    }
     func testReconfigurationDoesNotGiveExecutingOldContentTheSetupBudget() async throws {
         var calls = 0
         var release: CheckedContinuation<Void, Never>?

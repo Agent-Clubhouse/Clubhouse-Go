@@ -1,4 +1,78 @@
+import ClubhouseTransport
 import SwiftUI
+
+/// Whether an open HTML page is running, resting or stopped as the app comes and goes.
+struct CompanionHTMLPreviewLife: Equatable {
+    /// A page that lasted this long after a recovery was healthy, so a later loss may recover again.
+    static let healthyInterval = Duration.seconds(60)
+    /// However slowly a page keeps crashing, it reloads by itself at most this often before the app is left and reopened.
+    static let maximumRecoveries = 3
+    /// Why the page stopped. Only the person clears it, by trying again.
+    private(set) var reason: String?
+    /// Identifies one page. A new value means a new web view, data store and origin.
+    private(set) var mount = 0
+    /// The app is in the background, where no page runs.
+    private(set) var suspended = false
+    private(set) var paused = false
+    private var recoversWhenActive = false
+    private var recoveries = 0
+    private var lastRecovery: ContinuousClock.Instant?
+
+    mutating func change(to phase: ScenePhase) {
+        paused = phase != .active
+        switch phase {
+        case .background:
+            suspended = true; recoversWhenActive = false
+            recoveries = 0; lastRecovery = nil
+        case .active:
+            if suspended || recoversWhenActive { mount += 1 }
+            suspended = false; recoversWhenActive = false
+        default: break
+        }
+    }
+    mutating func stop(_ reason: String) { self.reason = reason }
+    /// WebKit ended the page's process. iOS does that to save memory, so reload once; a page that soon dies again stays stopped.
+    mutating func processEnded(_ reason: String, now: ContinuousClock.Instant = .now) {
+        // The background already takes the page away and brings a new one back.
+        guard !suspended else { return }
+        let settled = lastRecovery.map { $0.duration(to: now) >= Self.healthyInterval } ?? true
+        guard settled, recoveries < Self.maximumRecoveries else { stop(reason); return }
+        recoveries += 1; lastRecovery = now
+        if paused { recoversWhenActive = true } else { mount += 1 }
+    }
+    mutating func retry() { reason = nil; mount += 1 }
+}
+
+/// Coming back to the app, its computers reconnect a moment after the page does.
+@MainActor enum CompanionReconnectWait {
+    nonisolated static let limit = Duration.seconds(20)
+    /// Returns at `deadline` even if still disconnected, so the request then fails with its own message.
+    static func wait(until deadline: ContinuousClock.Instant = .now.advanced(by: limit), connected: @MainActor () -> Bool) async throws {
+        // Polled: cancellation and the deadline have no callback.
+        while !connected(), ContinuousClock.now < deadline { try await Task.sleep(for: .milliseconds(100)) }
+    }
+}
+
+extension CompanionHTMLSiblingSource {
+    /// Holds a new page's file requests until its computer is connected, and repeats one that a reconnect cut off.
+    /// One deadline covers the whole page, so its files never wait in turn for a computer that is really offline.
+    @MainActor func afterReconnecting(until deadline: ContinuousClock.Instant = .now.advanced(by: CompanionReconnectWait.limit),
+                                      connected: @escaping @MainActor () -> Bool) -> Self {
+        func run<Value>(_ request: @MainActor () async throws -> Value) async throws -> Value {
+            try await CompanionReconnectWait.wait(until: deadline, connected: connected)
+            do { return try await request() } catch {
+                // A refusal is an answer. Only a lost connection is worth asking again.
+                guard !(error is CompanionHTMLSiblingError), !(error is CompanionLinkError), !Task.isCancelled,
+                      !connected(), ContinuousClock.now < deadline else { throw error }
+                try await CompanionReconnectWait.wait(until: deadline, connected: connected)
+                return try await request()
+            }
+        }
+        return .init(document: document, windows: windows,
+                     resolve: { [resolve] href in try await run { try await resolve(href) } },
+                     read: { [read] path, admit in try await run { try await read(path, admit) } })
+    }
+}
 
 struct CompanionHTMLFileView: View {
     @Environment(\.scenePhase) private var scenePhase
@@ -11,10 +85,11 @@ struct CompanionHTMLFileView: View {
     var openSibling: (String) -> Void = { _ in }
     /// Another HTML file is open on top. Only one page may run at a time, so this one starts again when it returns.
     var covered = false
+    /// Whether the computer holding `siblings` can answer now.
+    var connected: @MainActor () -> Bool = { true }
     @State private var showingInfo = false
     @State private var sourceMode = false
-    @State private var reason: String?
-    @State private var retry = 0
+    @State private var life = CompanionHTMLPreviewLife()
     @State private var ownerID = UUID()
     @State private var zoomScale = CompanionHTMLZoom.minimumScale
     @State private var zoomResetToken = 0
@@ -47,12 +122,11 @@ struct CompanionHTMLFileView: View {
             }
             if sourceMode {
                 CompanionSourceReader(source: content.text ?? "")
-            } else if let reason {
+            } else if let reason = life.reason {
                 Text(reason).foregroundStyle(.secondary).accessibilityIdentifier("companion-html-unavailable")
                 Button {
-                    self.reason = nil
+                    life.retry()
                     updateZoom(CompanionHTMLZoom.minimumScale)
-                    retry += 1
                 } label: {
                     Text("Try isolated preview again").frame(minHeight: 44)
                 }
@@ -60,22 +134,27 @@ struct CompanionHTMLFileView: View {
                     Text("Show Source").frame(minHeight: 44)
                 }
                 Spacer(minLength: 0)
-            } else if covered {
+            } else if covered || life.suspended {
                 Color.clear
             } else {
                 let showsZoomPill = CompanionHTMLZoom.shouldShowResetPill(zoomScale)
                 CompanionHTMLSandbox(
                     source: content.text ?? "",
                     stopped: {
-                        reason = $0
+                        life.stop($0)
                         updateZoom(CompanionHTMLZoom.minimumScale)
                     },
                     ownerID: owner ?? ownerID,
                     zoomResetToken: zoomResetToken,
                     onZoomScaleChange: { updateZoom(Double($0)) },
-                    siblings: siblings.map { .init(source: $0, open: openLink) }
+                    siblings: siblings.map { .init(source: $0.afterReconnecting(connected: { connected() }), open: openLink) },
+                    terminated: {
+                        life.processEnded($0)
+                        updateZoom(CompanionHTMLZoom.minimumScale)
+                    },
+                    paused: life.paused
                 )
-                .id(retry)
+                .id(life.mount)
                 .frame(maxHeight: .infinity)
                 .overlay(alignment: .bottomTrailing) {
                     if showsZoomPill {
@@ -152,10 +231,8 @@ struct CompanionHTMLFileView: View {
             if isSource { updateZoom(CompanionHTMLZoom.minimumScale) }
         }
         .onChange(of: scenePhase) { _, phase in
-            if phase != .active {
-                updateZoom(CompanionHTMLZoom.minimumScale)
-                reason = "Page stopped while the app left the foreground. Source remains available."
-            }
+            life.change(to: phase)
+            if phase == .background { updateZoom(CompanionHTMLZoom.minimumScale) }
         }
         .onDisappear { updateZoom(CompanionHTMLZoom.minimumScale) }
     }

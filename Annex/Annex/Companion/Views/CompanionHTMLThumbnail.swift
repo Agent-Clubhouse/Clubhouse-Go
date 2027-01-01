@@ -14,6 +14,21 @@ import ClubhouseTransport
     private static var foregroundAdmissions = 0
     /// Nil while a foreground preview is live; a changed value means one was admitted in between.
     static var idleForegroundEpoch: Int? { foregroundCoordinator?.retired == false ? nil : foregroundAdmissions }
+    private static var backgroundEntries = 0
+    private static let backgroundObserver: any NSObjectProtocol = NotificationCenter.default.addObserver(
+        forName: UIApplication.didEnterBackgroundNotification, object: nil, queue: .main) { _ in
+            MainActor.assumeIsolated { appEnteredBackground() }
+        }
+    /// Nil while the app is in the background; a changed value means it went there in between.
+    static var visibleAppEpoch: Int? {
+        _ = backgroundObserver
+        return UIApplication.shared.applicationState == .background ? nil : backgroundEntries
+    }
+    /// iOS freezes WebKit in the background, so a render can't finish there. It ends now and is asked for again on return.
+    static func appEnteredBackground() {
+        backgroundEntries += 1
+        thumbnailCoordinator?.retire()
+    }
     /// Foreground admission wins synchronously, before its coordinator reaches the single-owner gate.
     static func admitForeground(_ coordinator: CompanionHTMLSandbox.Coordinator) {
         thumbnailCoordinator?.retire()
@@ -51,7 +66,7 @@ import ClubhouseTransport
             guard !Task.isCancelled, ContinuousClock.now < queueDeadline else { return nil }
             do { try await Task.sleep(for: .milliseconds(50)) } catch { return nil }
         }
-        guard !Task.isCancelled, ContinuousClock.now < queueDeadline, foregroundCoordinator?.retired != false else { return nil }
+        guard !Task.isCancelled, ContinuousClock.now < queueDeadline, visibleAppEpoch != nil, foregroundCoordinator?.retired != false else { return nil }
         let launchDeadline = ContinuousClock.now.advanced(by: .seconds(launchTimeout))
         // Recheck after admission: another visible card may have populated this entry.
         if let hit = cache[key] { remember(hit, for: key); return hit }

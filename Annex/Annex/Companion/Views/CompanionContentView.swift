@@ -737,7 +737,10 @@ private struct CompanionContentPreviews: ViewModifier {
                     return epoch == relay.detailsEpoch && store.richContentAvailable(for: originScope.target) &&
                         store.fileStatScope(for: originScope.target, rules: archiveLinkRules, sessionID: archiveSessionID) == scope
                 }, read: { [weak relay, weak store] in
-                    guard let relay, !relay.isRetired, relay.scope == originScope,
+                    try? await CompanionReconnectWait.wait { [weak store] in
+                        store?.host(for: originScope.target)?.connection.canOperate != false
+                    }
+                    guard !Task.isCancelled, let relay, !relay.isRetired, relay.scope == originScope,
                           let store, ObjectIdentifier(store) == originScope.storeIdentity else { return nil }
                     return try? await store.content(reference, target: originScope.target, fileLinkRules: archiveLinkRules, maximumFileBytes: CompanionHTMLThumbnail.maximumSourceBytes)
                 }, didRead: { [weak relay] content in
@@ -1358,7 +1361,8 @@ private struct CompanionContentPage: View {
         } else if compactHTML {
             CompanionHTMLFileView(content: content, origin: originLabel, onZoomScaleChange: { htmlZoomScale = $0 },
                                   siblings: htmlSiblings, owner: htmlOwner ?? ownHTMLOwner, openSibling: { openSibling = $0 },
-                                  covered: openSibling.map { ["html", "htm"].contains(($0 as NSString).pathExtension.lowercased()) } ?? false)
+                                  covered: openSibling.map { ["html", "htm"].contains(($0 as NSString).pathExtension.lowercased()) } ?? false,
+                                  connected: { [store, target] in store.host(for: target)?.connection.canOperate == true })
                 .navigationDestination(item: $openSibling) { path in
                     CompanionContentPage(source: .entry(path), store: store, target: target, archiveLinkRules: archiveLinkRules,
                                          htmlOwner: htmlOwner ?? ownHTMLOwner, loaded: { _ in }, close: close)
