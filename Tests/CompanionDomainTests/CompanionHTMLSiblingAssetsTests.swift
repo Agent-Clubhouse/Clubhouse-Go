@@ -409,20 +409,20 @@ struct CompanionHTMLSiblingPolicyTests {
         let half = String(repeating: "a", count: CompanionHTMLSiblingLimits.stylesheetBytes / 2)
         let desktop = stylesheetDesktop(["1.css": half, "2.css": half, "3.css": "b", "4.css": "b", "5.css": "b",
                                          "large.css": String(repeating: "a", count: CompanionHTMLSiblingLimits.stylesheetBytes + 1)])
-        let many = await CompanionHTMLStylesheets.load(["3.css", "4.css", "5.css", "1.css", "2.css"], from: desktop.source)
+        let many = await CompanionHTMLStylesheets.load(["3.css", "4.css", "5.css", "1.css", "2.css"], from: desktop.source, within: .seconds(60))
         #expect(desktop.read.count == 4 && !desktop.read.contains("/site/2.css"))
         #expect(many.assets.count == 4 && !many.isIncomplete)
         desktop.read = []
-        let over = await CompanionHTMLStylesheets.load(["1.css", "2.css", "3.css"], from: desktop.source)
+        let over = await CompanionHTMLStylesheets.load(["1.css", "2.css", "3.css"], from: desktop.source, within: .seconds(60))
         #expect(over.assets.values.reduce(0) { $0 + $1.bytes.count } <= CompanionHTMLSiblingLimits.stylesheetBytes)
         #expect(over.assets.count == 2 && !over.isIncomplete, "Too large is final, not worth asking again")
         desktop.read = []
-        let large = await CompanionHTMLStylesheets.load(["large.css"], from: desktop.source)
+        let large = await CompanionHTMLStylesheets.load(["large.css"], from: desktop.source, within: .seconds(60))
         #expect(large.assets.isEmpty && desktop.read.isEmpty)
         // The desktop may leave the size out and send more than it should.
         desktop.add("unsized.css", kind: "text", size: nil)
         desktop.content["/site/unsized.css"] = .init(kind: "text", name: "unsized.css", text: half + half + "a")
-        let unsized = await CompanionHTMLStylesheets.load(["unsized.css"], from: desktop.source)
+        let unsized = await CompanionHTMLStylesheets.load(["unsized.css"], from: desktop.source, within: .seconds(60))
         #expect(unsized.assets.isEmpty)
     }
 
@@ -433,7 +433,7 @@ struct CompanionHTMLSiblingPolicyTests {
         #expect(late.assets.isEmpty && late.isIncomplete)
         #expect(start.duration(to: clock.now) < .seconds(5))
         desktop.hold = false; desktop.release()
-        let missing = await CompanionHTMLStylesheets.load(["gone.css"], from: desktop.source)
+        let missing = await CompanionHTMLStylesheets.load(["gone.css"], from: desktop.source, within: .seconds(60))
         #expect(missing.assets.isEmpty && !missing.isIncomplete)
     }
 }
