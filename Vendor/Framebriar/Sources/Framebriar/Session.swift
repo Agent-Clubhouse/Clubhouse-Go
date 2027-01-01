@@ -33,7 +33,7 @@ public final class EnrollmentSignal: @unchecked Sendable {
     /// The local identity of the current enrollment. A draft records it when it opens, to catch a change
     /// before it saves. Nil with no enrollment. Not a credential, and never on the wire.
     public var enrollmentRef: String? { lock.withLock { ref } }
-    /// The handler runs on the updating thread whenever enrollment is gained or lost.
+    /// The handler runs on the updating thread whenever enrollment is gained, lost, or replaced.
     public func observe(_ handler: @escaping @Sendable (Bool) -> Void) -> UUID {
         let key = UUID(); lock.withLock { observers[key] = handler }; return key
     }
@@ -41,11 +41,14 @@ public final class EnrollmentSignal: @unchecked Sendable {
 
     func update(_ record: EnrollmentRecord) {
         let enrolled = record.refreshToken != nil && record.enrolled
-        let (changed, handlers) = lock.withLock { () -> (Bool, [@Sendable (Bool) -> Void]) in
-            let changed = enrolled != hasRefresh
+        let (events, handlers) = lock.withLock { () -> ([Bool], [@Sendable (Bool) -> Void]) in
+            let replaced = enrolled && hasRefresh && ref != record.enrollmentRef
+            let events: [Bool] = replaced ? [false, true] : (enrolled != hasRefresh ? [enrolled] : [])
             hasRefresh = enrolled; deadline = enrolled ? record.expiresAt : nil; ref = record.enrollmentRef
-            return (changed, Array(observers.values))
+            return (events, Array(observers.values))
         }
-        if changed { for handler in handlers { handler(enrolled) } }
+        for event in events {
+            for handler in handlers { handler(event) }
+        }
     }
 }

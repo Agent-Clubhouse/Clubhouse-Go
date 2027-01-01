@@ -58,7 +58,8 @@ if [ -n "$REFRESH" ]; then
   fi
   REPOSITORY="$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))["repository"])' "$DEST/SOURCE.json")"
   mkdir -p "$WORK/tree"
-  git -C "$SRC" archive "$COMMIT" "$SUBDIR" | tar -x -C "$WORK/tree"
+  # The whole commit: the SDK's tests also read fixtures from the repository root. Only $SUBDIR is vendored.
+  git -C "$SRC" archive "$COMMIT" | tar -x -C "$WORK/tree"
   [ -f "$WORK/tree/$SUBDIR/Package.swift" ] || { echo "$REFRESH has no $SUBDIR/Package.swift." >&2; exit 1; }
   swift test --package-path "$WORK/tree/$SUBDIR"
   echo "Framebriar's UI tests don't run here or in its CI. Run adapters/swift/Harness at $COMMIT: Go relies on them for the screenshot editor."

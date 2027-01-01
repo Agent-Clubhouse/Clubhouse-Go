@@ -8,8 +8,7 @@ public struct FeedbackIncident: Codable, Sendable, Equatable {
         public let traceId: String
         public let spanId: String
         public init(traceId: String, spanId: String) throws {
-            guard matches(traceId, "^[0-9a-f]{32}$"), traceId != String(repeating: "0", count: 32),
-                  matches(spanId, "^[0-9a-f]{16}$"), spanId != String(repeating: "0", count: 16) else { throw FramebriarError.invalidInput }
+            guard isTelemetryID(traceId, length: 32), isTelemetryID(spanId, length: 16) else { throw FramebriarError.invalidInput }
             self.traceId = traceId; self.spanId = spanId
         }
     }
@@ -28,6 +27,8 @@ public struct FeedbackIncident: Codable, Sendable, Equatable {
     public init(id: UUID = UUID(), capturedAt: Date, windowStart: Date, availability: Availability,
                 phoneInstanceId: String, hostInstanceIds: [String] = [], connectionIds: [String] = [],
                 traces: [Trace] = [], backendRef: String? = nil) throws {
+        // Check before ISO formatting discards sub-second differences.
+        guard (0...300).contains(capturedAt.timeIntervalSince(windowStart)) else { throw FramebriarError.invalidInput }
         version = 1; self.id = id.uuidString.lowercased(); self.capturedAt = iso(capturedAt)
         self.windowStart = iso(windowStart); windowEnd = self.capturedAt; self.availability = availability
         self.phoneInstanceId = phoneInstanceId; self.hostInstanceIds = hostInstanceIds

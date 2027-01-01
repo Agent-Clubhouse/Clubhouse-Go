@@ -22,7 +22,10 @@ public struct FeedbackView: View {
     @State private var attachment: ScreenshotAttachment?
     @State private var editing = false
     @State private var draft: FeedbackDraft?
-    @State private var includeDiagnostics = true
+    /// Preserve the tester's choice while telemetry is unavailable. The switch, summary and Send
+    /// all use the same displayed result, even if telemetry changes between updates.
+    @State private var logsRequested = true
+    @State private var logs: FeedbackDisclosure.LogsControl?
     @State private var phase = Phase.composing
     @State private var error: String?
     @State private var loading = false
@@ -52,7 +55,12 @@ public struct FeedbackView: View {
         FeedbackSendBlock.evaluate(status: model.status, notes: notes, hasScreenshot: attachment?.bytesToSend != nil, preparingImage: loading, saving: phase == .saving)
     }
     private func close() { if let onClose { onClose() } else { dismiss() } }
-    private func including(_ draft: FeedbackDraft) -> Bool { includeDiagnostics && draft.offersDiagnosticsSwitch }
+
+    private func refreshLogs() {
+        guard let draft, phase == .composing else { return }
+        let control = draft.logsControl(telemetry: model.telemetry, checked: logsRequested, dataClasses: model.logsDataClasses)
+        if control != logs { logs = control }
+    }
 
     public var body: some View {
         Group {
@@ -91,9 +99,18 @@ public struct FeedbackView: View {
         .onAppear {
             model.composerAppeared()
             if draft == nil { draft = model.openDraft(reportDiagnostics: reportDiagnostics) }
+            refreshLogs()
         }
         .onDisappear { model.composerDisappeared() }
         .task { await model.update() }
+        // Telemetry isn't observable. A 403 or disposal can stop it without any user interaction.
+        .task(id: phase == .composing) {
+            guard phase == .composing, model.telemetry != nil else { return }
+            while !Task.isCancelled {
+                do { try await Task.sleep(for: .seconds(1)) } catch { return }
+                refreshLogs()
+            }
+        }
     }
 
     /// Not at accessibility text sizes, or in a short window with room for little else once the keyboard is up,
@@ -102,11 +119,17 @@ public struct FeedbackView: View {
 
     /// What's about to go out, and the switch that changes it, wherever `composer` puts them.
     @ViewBuilder private var included: some View {
-        if let draft {
-            Text(draft.summary(notes: notes, hasScreenshot: attachment?.bytesToSend != nil, includeDiagnostics: including(draft), screenshotLeftOut: attachment?.included == false))
+        if let draft, let logs {
+            Text(draft.summary(notes: notes, hasScreenshot: attachment?.bytesToSend != nil, includeDiagnostics: logs.checked, screenshotLeftOut: attachment?.included == false))
                 .font(.footnote).accessibilityIdentifier("framebriar-included")
-            if draft.offersDiagnosticsSwitch {
-                Toggle(FeedbackDisclosure.diagnosticsToggle, isOn: $includeDiagnostics).font(.footnote).accessibilityIdentifier("framebriar-diagnostics-switch")
+            if logs.shown {
+                Toggle(logs.label, isOn: Binding(get: { logs.checked }, set: {
+                    logsRequested = $0
+                    refreshLogs()
+                }))
+                .font(.footnote).disabled(!logs.enabled || phase == .saving)
+                .accessibilityIdentifier("framebriar-diagnostics-switch")
+                if let reason = logs.reason { Text(reason).font(.caption).accessibilityIdentifier("framebriar-logs-reason") }
             }
         }
     }
@@ -167,32 +190,31 @@ public struct FeedbackView: View {
             Section {
                 DisclosureGroup("What this means") {
                     Text(FeedbackDisclosure.alwaysIncluded).font(.caption)
-                    if let draft {
+                    if let draft, let logs {
                         if let meaning = draft.diagnosticsMeaning { Text(meaning).font(.caption) }
-                        if let note = draft.telemetryNote(telemetry: model.telemetry, includeDiagnostics: including(draft)) {
-                            Text(note).font(.caption)
-                        }
+                        ForEach(logs.explanation, id: \.self) { Text($0).font(.caption) }
                     }
                 }
             }
         }
         // Pinned too: below an image, a row at the end of the form would be off screen when it appears.
-        // A long message at an accessibility text size scrolls inside its own bounded area, so it can't cover the form.
+        // A long message at an accessibility text size or in a short window scrolls inside its own bounded area, so it can't cover the form.
         .safeAreaInset(edge: .top) {
-            if !typeSize.isAccessibilitySize {
+            if pinsIncluded {
                 pinnedNotices.background(.bar)
             } else if sendBlock != nil || error != nil {
                 ScrollView {
                     pinnedNotices.onGeometryChange(for: CGFloat.self) { $0.size.height } action: { noticesHeight = $0 }
                 }
-                .frame(height: min(noticesHeight, verticalSizeClass == .compact ? 100 : 200))
+                .frame(height: min(noticesHeight, verticalSizeClass == .compact ? 60 : 200))
                 .background(.bar)
             }
         }
         // Pinned, so what's about to go out stays in view however long the form gets. See `pinsIncluded`.
         .safeAreaInset(edge: .bottom) {
-            if pinsIncluded {
+            if pinsIncluded, draft != nil {
                 VStack(alignment: .leading, spacing: 4) { included }
+                    .frame(maxWidth: .infinity, alignment: .leading)
                     .padding(.horizontal).padding(.vertical, 8).background(.bar)
             }
         }
@@ -202,20 +224,11 @@ public struct FeedbackView: View {
             // This task runs again when the composer reappears, so a finished selection can't stay: it would reload over an edit.
             loading = true; defer { loading = false; if !Task.isCancelled { selection = nil } }
             do {
-                guard let data = try await selected.loadTransferable(type: Data.self), !Task.isCancelled,
-                      data.count <= 8 * 1024 * 1024,
-                      let source = CGImageSourceCreateWithData(data as CFData, nil),
-                      let props = CGImageSourceCopyPropertiesAtIndex(source, 0, nil) as? [CFString: Any],
-                      let width = props[kCGImagePropertyPixelWidth] as? Int,
-                      let height = props[kCGImagePropertyPixelHeight] as? Int,
-                      width > 0, height > 0, width <= 8192, height <= 8192, width * height <= 20_000_000,
-                      let cgImage = CGImageSourceCreateImageAtIndex(source, 0, nil),
-                      let png = UIImage(cgImage: cgImage).pngData(), png.count <= 8 * 1024 * 1024 else {
-                    if !Task.isCancelled { error = "Choose an image up to 8 MiB and 20 megapixels." }; return
-                }
-                guard !Task.isCancelled else { return }
+                guard let data = try await selected.loadTransferable(type: Data.self) else { throw PhotoImport.Unusable() }
                 // Decode/re-encode to strip source metadata. Only the displayed PNG can be submitted.
-                attachment = ScreenshotAttachment(png: png); error = nil
+                attachment = ScreenshotAttachment(png: try PhotoImport.reviewablePNG(data)); error = nil
+            } catch is PhotoImport.Unusable {
+                if !Task.isCancelled { self.error = "Choose an image up to 8 MiB and 20 megapixels." }
             } catch { if !Task.isCancelled { self.error = "Could not read that image." } }
         }
     }
@@ -253,11 +266,11 @@ public struct FeedbackView: View {
     }
 
     private func send() {
-        guard let draft, sendBlock == nil else { return }
+        guard let draft, let logs, sendBlock == nil else { return }
         // The first Send tap ends reversibility, included or not, whatever then happens to the save.
         attachment?.endReversibility()
         phase = .saving; error = nil
-        let notes = notes, png = attachment?.bytesToSend, include = including(draft)
+        let notes = notes, png = attachment?.bytesToSend, include = logs.checked
         // Not tied to the view: closing the sheet after the commit must not cancel the attempt.
         Task {
             do {
@@ -266,12 +279,13 @@ public struct FeedbackView: View {
                 phase = .finished(await model.deliver(report, includeDiagnostics: include))
             } catch {
                 // Notes and image stay, and nothing is resent until the user taps Send. After an enrollment
-                // change the rest is captured again and the summary above follows, in the model's mode, not
-                // this view's: an override doesn't carry across enrollments.
-                let recovery = model.recovery(after: error, for: draft)
+                // change an image keeps its provenance, and diagnostics and the summary above follow the
+                // model's mode, not this view's: an override doesn't carry across enrollments.
+                let recovery = model.recovery(after: error, for: draft, carriesImage: attachment != nil)
                 self.draft = recovery.draft
                 self.error = recovery.notice
                 phase = .composing
+                refreshLogs()
             }
         }
     }

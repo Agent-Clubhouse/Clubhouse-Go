@@ -1,5 +1,15 @@
-#if canImport(MetricKit) && os(iOS)
 import Foundation
+
+/// A MetricKit measurement as a whole, non-negative count. `Int(_:)` traps on NaN, an infinity or a
+/// value past `Int.max`, and these arrive from the OS for a previous run, so one odd payload would
+/// crash the host at launch. NaN and anything below zero become 0; anything too large is `Int.max`.
+func metricKitInt(_ value: Double) -> Int {
+    guard value > 0 else { return 0 } // false for NaN too
+    guard value < Double(Int.max) else { return .max } // Double(Int.max) rounds up to 2^63, itself out of range
+    return Int(value)
+}
+
+#if canImport(MetricKit) && os(iOS)
 import MetricKit
 
 /// Optional: forwards MetricKit crash, hang and resource-exception diagnostics as classified
@@ -23,17 +33,17 @@ public final class MetricKitDiagnostics: NSObject, MXMetricManagerSubscriber, @u
             }
             for hang in payload.hangDiagnostics ?? [] {
                 var attrs = base(hang.metaData, "hang")
-                attrs["app.hang.duration_ms"] = .int(Int(hang.hangDuration.converted(to: .milliseconds).value))
+                attrs["app.hang.duration_ms"] = .int(metricKitInt(hang.hangDuration.converted(to: .milliseconds).value))
                 telemetry.log(.error, "app.error", attrs)
             }
             for cpu in payload.cpuExceptionDiagnostics ?? [] {
                 var attrs = base(cpu.metaData, "cpu_exception")
-                attrs["app.cpu.time_ms"] = .int(Int(cpu.totalCPUTime.converted(to: .milliseconds).value))
+                attrs["app.cpu.time_ms"] = .int(metricKitInt(cpu.totalCPUTime.converted(to: .milliseconds).value))
                 telemetry.log(.warn, "app.error", attrs)
             }
             for disk in payload.diskWriteExceptionDiagnostics ?? [] {
                 var attrs = base(disk.metaData, "disk_write_exception")
-                attrs["app.disk.writes_bytes"] = .int(Int(disk.totalWritesCaused.converted(to: .bytes).value))
+                attrs["app.disk.writes_bytes"] = .int(metricKitInt(disk.totalWritesCaused.converted(to: .bytes).value))
                 telemetry.log(.warn, "app.error", attrs)
             }
         }

@@ -6,7 +6,7 @@ public struct HTTPResponse: Sendable {
     public let body: Data
     public init(status: Int, headers: [String: String] = ["content-type": "application/json"], body: Data) {
         self.status = status
-        self.headers = Dictionary(headers.map { ($0.key.lowercased(), $0.value) }, uniquingKeysWith: { _, last in last })
+        self.headers = Dictionary(headers.lazy.map { ($0.key.lowercased(), $0.value) }, uniquingKeysWith: { _, last in last })
         self.body = body
     }
 }

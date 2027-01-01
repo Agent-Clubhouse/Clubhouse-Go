@@ -32,7 +32,9 @@ public struct KeychainEnrollmentStore: EnrollmentStore {
         return record
     }
     public func save(_ record: EnrollmentRecord, scope: String) throws {
-        let data = try JSONEncoder().encode(record)
+        let data: Data
+        do { data = try JSONEncoder().encode(record) }
+        catch { throw FramebriarError.storage }
         let attrs: [String: Any] = [kSecValueData as String: data, kSecAttrAccessible as String: kSecAttrAccessibleWhenUnlockedThisDeviceOnly]
         let status = SecItemUpdate(query(scope) as CFDictionary, attrs as CFDictionary)
         if status == errSecItemNotFound {
@@ -68,8 +70,13 @@ public struct FileFeedbackStore: FeedbackStore {
     }
     public func save(_ items: [QueuedFeedback], scope: String) throws {
         do {
-            let data = try JSONEncoder().encode(items)
-            guard items.count <= ClientStatus.maxItems, data.count <= 46 * 1024 * 1024 else { throw FramebriarError.capacity }
+            guard items.count <= ClientStatus.maxItems else { throw FramebriarError.capacity }
+            // Keep Base64 directly decodable instead of escaping every slash in a screenshot.
+            // JSONDecoder still accepts files written with escaped slashes.
+            let encoder = JSONEncoder()
+            encoder.outputFormatting = [.withoutEscapingSlashes]
+            let data = try encoder.encode(items)
+            guard data.count <= 46 * 1024 * 1024 else { throw FramebriarError.capacity }
             #if os(iOS)
             try data.write(to: url(scope), options: [.atomic, .completeFileProtection])
             #else

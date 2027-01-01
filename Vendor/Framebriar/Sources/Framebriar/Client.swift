@@ -8,6 +8,7 @@ public actor Client {
     private let transport: any HTTPTransport
     private let enrollmentStore: any EnrollmentStore
     private let feedbackStore: any FeedbackStore
+    private let storageScope: String
     private let now: @Sendable () -> Date
     private var enrollment: EnrollmentRecord
     private var queue: [QueuedFeedback]
@@ -28,29 +29,36 @@ public actor Client {
                 enrollmentStore: any EnrollmentStore, feedbackStore: any FeedbackStore,
                 now: @escaping @Sendable () -> Date = { Date() }) throws {
         self.configuration = configuration; self.transport = transport
-        self.enrollmentStore = enrollmentStore; self.feedbackStore = feedbackStore; self.now = now
+        self.enrollmentStore = enrollmentStore; self.feedbackStore = feedbackStore
+        self.storageScope = configuration.storageScope; self.now = now
         do {
-            let enrollment = try enrollmentStore.load(scope: configuration.storageScope)
-            let queue = try feedbackStore.load(scope: configuration.storageScope)
+            let enrollment = try enrollmentStore.load(scope: storageScope)
+            let queue = try feedbackStore.load(scope: storageScope)
             guard queue.count <= ClientStatus.maxItems,
                   queue.reduce(0, { $0 + ($1.feedback.screenshotPNG?.count ?? 0) }) <= ClientStatus.maxBytes,
                   Set(queue.map { $0.feedback.id }).count == queue.count,
-                  enrollment.refreshToken == nil || (enrollment.enrolled && enrollment.expiresAt != nil && matches(enrollment.refreshToken!, "^[A-Za-z0-9_-]{43}$")) else { throw FramebriarError.storage }
+                  enrollment.enrolled == (enrollment.expiresAt != nil),
+                  enrollment.expiresAt.map({ $0.timeIntervalSince1970.isFinite && $0.timeIntervalSince(now()) <= 365 * 86400 + Self.clockSkew }) ?? true,
+                  enrollment.refreshToken.map({ enrollment.enrolled && matches($0, "^[A-Za-z0-9_-]{43}$") }) ?? true,
+                  enrollment.enrollmentRef.map({ enrollment.enrolled && !$0.isEmpty && $0 != Self.unbound }) ?? true,
+                  enrollment.responseRejection.map({ ["invalid-response", "wrong-game", "invalid-token", "invalid-deadline"].contains($0) }) ?? true
+            else { throw FramebriarError.storage }
             for item in queue {
                 try item.feedback.validate(for: configuration)
-                guard (0...32).contains(item.attempts), item.nextAttemptAt.timeIntervalSince1970.isFinite else { throw FramebriarError.storage }
+                guard (0...32).contains(item.attempts), item.nextAttemptAt.timeIntervalSince1970.isFinite,
+                      item.nextAttemptAt.timeIntervalSince(now()) <= 86400 + Self.clockSkew else { throw FramebriarError.storage }
             }
             // A record from before refs existed gets one, kept from now on.
             var settled = enrollment
             if settled.enrollmentRef == nil, settled.enrolled {
                 settled.enrollmentRef = UUID().uuidString.lowercased()
-                try enrollmentStore.save(settled, scope: configuration.storageScope)
+                try enrollmentStore.save(settled, scope: storageScope)
             }
             self.enrollment = settled; self.queue = queue
             // Fence on load too, so a downgrade right after this launch can't send a held report.
             let fenced = Self.settled(queue, enrollment: settled, seen: true)
             if !Self.sameBindings(fenced, queue) {
-                try feedbackStore.save(fenced, scope: configuration.storageScope)
+                try feedbackStore.save(fenced, scope: storageScope)
                 self.queue = fenced
             }
         } catch { throw FramebriarError.storage }
@@ -69,43 +77,67 @@ public actor Client {
                 // A blocked report with no ref may be one an older SDK re-encoded: it keeps `blocked`.
                 item.enrollmentRef = seen && enrollment.refreshToken != nil ? enrollment.enrollmentRef : unbound
             }
-            if !item.heldForEnrollment, !item.blocked, item.enrollmentRef != enrollment.enrollmentRef {
+            if !item.blocked, item.heldForEnrollment || item.enrollmentRef != enrollment.enrollmentRef {
                 item.heldForEnrollment = true; item.blocked = true; item.nextAttemptAt = .distantPast
             }
             return item
         }
     }
     private static func sameBindings(_ a: [QueuedFeedback], _ b: [QueuedFeedback]) -> Bool {
-        zip(a, b).allSatisfy { $0.enrollmentRef == $1.enrollmentRef && $0.heldForEnrollment == $1.heldForEnrollment }
+        zip(a, b).allSatisfy { $0.enrollmentRef == $1.enrollmentRef && $0.heldForEnrollment == $1.heldForEnrollment && $0.blocked == $1.blocked }
     }
     private func isHeld(_ item: QueuedFeedback) -> Bool { item.heldForEnrollment || (!item.blocked && item.enrollmentRef != enrollment.enrollmentRef) }
     private func held() -> [QueuedFeedback] { queue.filter(isHeld) }
+    private static func heldToken(prefix: String, ref: String, sortedIDs: [String]) -> String {
+        digest(Data(([prefix, ref] + sortedIDs).joined(separator: "\n").utf8))
+    }
     /// Changes with the current enrollment or the set of held reports; can't be reversed to the ref.
     private func releaseToken(_ items: [QueuedFeedback]) -> String? {
         guard !items.isEmpty, let ref = enrollment.enrollmentRef, hasActiveEnrollment else { return nil }
-        let ids = items.map { $0.feedback.id.uuidString.lowercased() }.sorted()
-        return digest(Data((["framebriar-release-v1", ref] + ids).joined(separator: "\n").utf8))
+        return Self.heldToken(prefix: "framebriar-release-v1", ref: ref, sortedIDs: items.map { $0.feedback.id.uuidString.lowercased() }.sorted())
     }
     private func clearToken(_ items: [QueuedFeedback]) -> String? {
         guard !items.isEmpty else { return nil }
-        let ids = items.map { $0.feedback.id.uuidString.lowercased() }.sorted()
-        return digest(Data((["framebriar-clear-v1", enrollment.enrollmentRef ?? ""] + ids).joined(separator: "\n").utf8))
+        return Self.heldToken(prefix: "framebriar-clear-v1", ref: enrollment.enrollmentRef ?? "", sortedIDs: items.map { $0.feedback.id.uuidString.lowercased() }.sorted())
     }
     private var hasActiveEnrollment: Bool {
         enrollment.refreshToken != nil && enrollment.expiresAt.map { $0 > now() } == true
     }
 
     public func status() -> ClientStatus {
-        let expired = enrollment.enrolled && enrollment.expiresAt.map { $0 <= now() } == true
+        let currentNow = now()
+        let expired = enrollment.enrolled && enrollment.expiresAt.map { $0 <= currentNow } == true
+        let accessLive = accessExpiry.map { $0 > currentNow } == true
+        let activeEnrollment = enrollment.refreshToken != nil && enrollment.expiresAt.map { $0 > currentNow } == true
         let state: AccessState = expired ? .expired : paused ? .paused :
-            accessExpiry.map { $0 > now() } == true ? .connected : (enrollment.notice == .connected ? .offline : enrollment.notice)
+            accessLive ? .connected : (enrollment.notice == .connected ? .offline : enrollment.notice)
+        let countCorrelation = !(correlationSupported && accessLive)
+        var queuedBytes = 0, blocked = 0, correlationWaiting = 0, heldCount = 0, heldBytes = 0
+        var heldIDs: [String] = []
+        for item in queue {
+            let mediaBytes = item.feedback.screenshotPNG?.count ?? 0
+            queuedBytes += mediaBytes
+            if isHeld(item) {
+                heldCount += 1
+                heldBytes += mediaBytes
+                heldIDs.append(item.feedback.id.uuidString.lowercased())
+            } else {
+                if item.blocked { blocked += 1 }
+                if countCorrelation && item.feedback.incident != nil { correlationWaiting += 1 }
+            }
+        }
+        heldIDs.sort()
+        let release: String? = (!heldIDs.isEmpty && activeEnrollment)
+            ? enrollment.enrollmentRef.map { Self.heldToken(prefix: "framebriar-release-v1", ref: $0, sortedIDs: heldIDs) }
+            : nil
+        let clear: String? = heldIDs.isEmpty
+            ? nil
+            : Self.heldToken(prefix: "framebriar-clear-v1", ref: enrollment.enrollmentRef ?? "", sortedIDs: heldIDs)
         return ClientStatus(access: state, canSubmit: enrollment.enrolled, enrollmentExpiresAt: enrollment.expiresAt,
-                            queued: queue.count, queuedBytes: queue.reduce(0) { $0 + ($1.feedback.screenshotPNG?.count ?? 0) },
-                            blocked: queue.filter { $0.blocked && !$0.heldForEnrollment }.count, lastReceivedID: lastReceivedID,
-                            correlationWaiting: correlationSupported && accessExpiry.map { $0 > now() } == true ? 0 : queue.filter { $0.feedback.incident != nil && !isHeld($0) }.count,
-                            lastDeliveryResult: lastDeliveryResult,
-                            heldForEnrollment: held().count, heldBytes: held().reduce(0) { $0 + ($1.feedback.screenshotPNG?.count ?? 0) },
-                            releaseToken: releaseToken(held()), clearToken: clearToken(held()),
+                            queued: queue.count, queuedBytes: queuedBytes, blocked: blocked, lastReceivedID: lastReceivedID,
+                            correlationWaiting: correlationWaiting, lastDeliveryResult: lastDeliveryResult,
+                            heldForEnrollment: heldCount, heldBytes: heldBytes,
+                            releaseToken: release, clearToken: clear,
                             notice: enrollment.responseRejection == nil ? nil : "enrollment-response-rejected",
                             noticeReason: enrollment.responseRejection)
     }
@@ -238,7 +270,8 @@ public actor Client {
         guard !paused else { throw FramebriarError.paused }
         guard !busy else { return }
         busy = true; defer { busy = false }
-        try await pass(queue, ticket: generation)
+        var todo = Array(queue.reversed())
+        try await pass(&todo, ticket: generation)
     }
 
     /// Attempts one committed report now, for an immediate result after Send. Other queued reports
@@ -252,7 +285,8 @@ public actor Client {
         guard !busy else { return .saved(.serviceBusy) }
         if !paused, let item = queue.first(where: { $0.feedback.id == id }), !item.blocked, !isHeld(item), item.nextAttemptAt <= now() {
             busy = true; defer { busy = false }
-            try? await pass([item], ticket: generation)
+            var todo = [item]
+            try? await pass(&todo, ticket: generation)
         }
         return outcome(of: id)
     }
@@ -272,8 +306,8 @@ public actor Client {
         }
     }
 
-    private func pass(_ items: [QueuedFeedback], ticket: Int) async throws {
-        for item in items {
+    private func pass(_ todo: inout [QueuedFeedback], ticket: Int) async throws {
+        while let item = todo.popLast() {
             try check(ticket)
             guard !item.blocked, item.nextAttemptAt <= now() else { continue }
             // Before any token, and read again from the queue: a release may have run during an await.
@@ -287,23 +321,27 @@ public actor Client {
                 // unchanged until refreshed access explicitly advertises schema support.
                 guard report.incident == nil || correlationSupported else { continue }
                 var ack = try await request("v1/reports", data: report.wire(), bearer: bearer, generation: ticket)
-                guard ack["id"] as? String == report.id.uuidString.lowercased() else { throw FramebriarError.invalidResponse }
+                let reportID = report.id.uuidString.lowercased()
+                guard ack["id"] as? String == reportID else { throw FramebriarError.invalidResponse }
                 if ack["status"] as? String == "pending" {
-                    guard let media = report.screenshotPNG, let uploadTicket = ack["ticket"] as? String,
+                    guard ack["gameId"] == nil || ack["gameId"] as? String == configuration.gameID,
+                          let media = report.screenshotPNG, let uploadTicket = ack["ticket"] as? String,
                           matches(uploadTicket, "^[A-Za-z0-9_-]{43}$") else { throw FramebriarError.invalidResponse }
-                    ack = try await request("v1/reports/\(report.id.uuidString.lowercased())/media", data: media,
+                    ack = try await request("v1/reports/\(reportID)/media", data: media,
                                             method: "PUT", type: "image/png", bearer: bearer,
                                             uploadTicket: uploadTicket, generation: ticket)
                 }
                 let hasAcknowledgedGame = ack["gameId"] != nil
                 let acknowledgedGame = ack["gameId"] as? String
-                guard ack["id"] as? String == report.id.uuidString.lowercased(),
+                guard ack["id"] as? String == reportID,
                       ["ready", "processed"].contains(ack["status"] as? String ?? ""),
                       !hasAcknowledgedGame || acknowledgedGame == configuration.gameID else { throw FramebriarError.invalidResponse }
                 try check(ticket)
                 try persist(queue.filter { $0.feedback.id != report.id })
                 lastReceivedID = report.id
-                receivedIDs = Array((receivedIDs + [report.id]).suffix(ClientStatus.maxItems * 2))
+                receivedIDs.append(report.id)
+                let maxReceived = ClientStatus.maxItems * 2
+                if receivedIDs.count > maxReceived { receivedIDs.removeFirst(receivedIDs.count - maxReceived) }
                 lastDeliveryResult = "ok"; lastFaults[report.id] = nil
             } catch {
                 try check(ticket)
@@ -344,7 +382,9 @@ public actor Client {
         guard let old else { return true }
         do {
             let reply = try await request("v1/access/disconnect", json: ["v": 1, "refreshToken": old], generation: ticket, allowPaused: true)
-            return reply["v"] as? Int == 1 && reply["disconnected"] as? Bool == true
+            guard Self.isVersionOne(reply["v"]), let flag = reply["disconnected"] as? NSNumber,
+                  CFGetTypeID(flag) == CFBooleanGetTypeID() else { return false }
+            return flag.boolValue
         } catch { return false }
     }
 
@@ -374,19 +414,37 @@ public actor Client {
     /// memory isn't touched: what's on disk is never adopted. Every caller builds `items` from `queue` in
     /// this actor turn, so this can't bring back or lose anything a successful save wouldn't.
     private func persist(_ items: [QueuedFeedback]) throws {
-        do { try feedbackStore.save(items, scope: configuration.storageScope) }
+        do { try feedbackStore.save(items, scope: storageScope) }
         catch {
-            guard let stored = try? feedbackStore.load(scope: configuration.storageScope), Self.sameContents(stored, items) else { throw FramebriarError.storage }
+            guard let stored = try? feedbackStore.load(scope: storageScope), Self.sameContents(stored, items) else { throw FramebriarError.storage }
         }
         queue = items
     }
     private static func sameContents(_ a: [QueuedFeedback], _ b: [QueuedFeedback]) -> Bool {
-        let encoder = JSONEncoder(); encoder.outputFormatting = .sortedKeys
-        guard let left = try? encoder.encode(a), let right = try? encoder.encode(b) else { return false }
-        return left == right
+        guard a.count == b.count else { return false }
+        let encoder = JSONEncoder(); encoder.outputFormatting = [.sortedKeys]
+        // Compare the PNG bytes below before encoding. Keep the sorted JSON comparison for
+        // every other field, without allocating two more Base64 copies during error recovery.
+        encoder.dataEncodingStrategy = .custom { data, encoder in
+            var value = encoder.singleValueContainer()
+            if encoder.codingPath.map(\.stringValue) == ["feedback", "screenshotPNG"] {
+                try value.encodeNil()
+            } else {
+                try value.encode(data.base64EncodedString())
+            }
+        }
+        for i in 0..<a.count {
+            let l = a[i], r = b[i]
+            guard l.attempts == r.attempts, l.nextAttemptAt == r.nextAttemptAt,
+                  l.blocked == r.blocked, l.heldForEnrollment == r.heldForEnrollment,
+                  l.feedback.screenshotPNG == r.feedback.screenshotPNG,
+                  let la = try? encoder.encode(l), let rb = try? encoder.encode(r),
+                  la == rb else { return false }
+        }
+        return true
     }
     private func saveEnrollment(_ record: EnrollmentRecord) throws {
-        do { try enrollmentStore.save(record, scope: configuration.storageScope); enrollment = record }
+        do { try enrollmentStore.save(record, scope: storageScope); enrollment = record }
         catch { throw FramebriarError.storage }
         enrollmentSignal.update(record)
     }
@@ -421,14 +479,19 @@ public actor Client {
     }
     /// Tolerated on upper bounds only: a device clock behind the issuer's sees its deadlines as further away.
     private static let clockSkew: TimeInterval = 300
+    // JSONSerialization bridges both JSON true and JSON 1 to NSNumber.
+    private static func isVersionOne(_ value: Any?) -> Bool {
+        guard let number = value as? NSNumber else { return false }
+        return CFGetTypeID(number) != CFBooleanGetTypeID() && number == 1
+    }
     /// Why a parsed reply can't be used, or nil. Only the reason leaves here, never the reply's values.
     private func rejection(_ value: [String: Any]) -> String? {
-        guard value["v"] as? Int == 1, value["scopeVersion"] as? Int == 2 else { return "invalid-response" }
+        guard Self.isVersionOne(value["v"]), value["scopeVersion"] as? Int == 2 else { return "invalid-response" }
         guard value["gameId"] as? String == configuration.gameID else { return "wrong-game" }
         guard let token = value["token"] as? String, matches(token, "^[A-Za-z0-9_-]{43}$"),
               let refresh = value["refreshToken"] as? String, matches(refresh, "^[A-Za-z0-9_-]{43}$") else { return "invalid-token" }
-        guard let expiry = (value["expiresAt"] as? String).flatMap(parseDate),
-              let end = (value["refreshExpiresAt"] as? String).flatMap(parseDate),
+        guard let expiry = (value["expiresAt"] as? String).flatMap(parseDeadline),
+              let end = (value["refreshExpiresAt"] as? String).flatMap(parseDeadline),
               expiry > now(), expiry.timeIntervalSince(now()) <= 3600 + Self.clockSkew, end >= expiry,
               end.timeIntervalSince(now()) <= 365 * 86400 + Self.clockSkew else { return "invalid-deadline" }
         return nil
@@ -436,8 +499,8 @@ public actor Client {
     private func accept(_ value: [String: Any], previous: EnrollmentRecord?) throws {
         guard rejection(value) == nil,
               let token = value["token"] as? String, let refresh = value["refreshToken"] as? String,
-              let expiry = (value["expiresAt"] as? String).flatMap(parseDate),
-              let end = (value["refreshExpiresAt"] as? String).flatMap(parseDate),
+              let expiry = (value["expiresAt"] as? String).flatMap(parseDeadline),
+              let end = (value["refreshExpiresAt"] as? String).flatMap(parseDeadline),
               previous == nil || (previous?.refreshToken == refresh && previous?.expiresAt == end) else { throw FramebriarError.invalidResponse }
         // A redemption is a new enrollment, even under the same invitation. A refresh is not.
         let ref = previous == nil ? UUID().uuidString.lowercased() : previous?.enrollmentRef
@@ -446,7 +509,7 @@ public actor Client {
         // In the same actor turn, before the new token can be used for anything.
         if previous == nil { fenceHeldReports() }
         accessToken = token; accessExpiry = expiry
-        correlationSupported = (value["feedbackCorrelationVersion"] as? NSNumber).map { CFGetTypeID($0) != CFBooleanGetTypeID() && $0 == 1 } ?? false
+        correlationSupported = Self.isVersionOne(value["feedbackCorrelationVersion"])
     }
     private func request(_ path: String, json: [String: Any], generation: Int, allowPaused: Bool = false) async throws -> [String: Any] {
         try await request(path, data: JSONSerialization.data(withJSONObject: json, options: [.sortedKeys]), generation: generation, allowPaused: allowPaused)
@@ -469,11 +532,10 @@ public actor Client {
         case 401, 403: throw FramebriarError.accessRequired
         case 409: throw FramebriarError.conflict
         case 408, 429, 500...599:
-            let raw = reply.headers["retry-after"] ?? ""
-            let formatter = DateFormatter(); formatter.locale = Locale(identifier: "en_US_POSIX")
-            formatter.timeZone = TimeZone(secondsFromGMT: 0); formatter.dateFormat = "EEE, dd MMM yyyy HH:mm:ss zzz"
-            let delay = Double(raw) ?? formatter.date(from: raw)?.timeIntervalSince(now()) ?? 0
-            throw FramebriarError.unavailable(retryAfter: min(86400, max(reply.status == 429 ? 60 : 0, delay.isFinite ? delay : 0)))
+            // A quota reply always waits at least a minute. An absent or unusable Retry-After is the floor.
+            let floor: TimeInterval = reply.status == 429 ? 60 : 0
+            let wait = Telemetry.parseRetryAfter(reply.headers["retry-after"], now: now(), min: floor, max: 86400)
+            throw FramebriarError.unavailable(retryAfter: wait ?? floor)
         case 400..<500: throw FramebriarError.rejected
         default: throw FramebriarError.invalidResponse
         }
