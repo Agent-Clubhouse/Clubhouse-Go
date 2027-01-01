@@ -201,7 +201,10 @@ import XCTest
             waitAndTap(app.buttons["Settings"], until: app.navigationBars["Settings"])
             XCTAssertTrue(scrollUntilExists(link, in: app) && scrollTo(link, in: app), "Plan limits row must be reachable in Settings")
             let studio = element(app, "plan-limits-preview-studio-claude-code")
-            waitAndTap(link, until: studio)
+            // At accessibility sizes the period picker and provider tabs stack (#1515), so the machine's row
+            // can start below the fold of the lazy List and isn't in the hierarchy until it is scrolled to.
+            waitAndTap(link, until: app.navigationBars["Plan limits"])
+            XCTAssertTrue(scrollUntilExists(studio, in: app), "\(name): the studio's Claude Code limits must be reachable")
             let weekly = studio.descendants(matching: .any).matching(identifier: "quota-bar-weekly").firstMatch
             XCTAssertTrue(weekly.waitForExistence(timeout: 5))
             XCTAssertEqual(weekly.value as? String, "41% used")
@@ -229,7 +232,8 @@ import XCTest
             let link = element(app, "settings-plan-limits")
             XCTAssertTrue(scrollUntilExists(link, in: app) && scrollTo(link, in: app), "Plan limits row must be reachable in Settings")
             let first = element(app, "plan-limits-preview-studio-antigravity-cli")
-            waitAndTap(link, until: first)
+            waitAndTap(link, until: app.navigationBars["Plan limits"])
+            XCTAssertTrue(scrollUntilExists(first, in: app), "\(name): the studio's first limits row must be reachable")
             capture(app, name)
             app.terminate()
         }
