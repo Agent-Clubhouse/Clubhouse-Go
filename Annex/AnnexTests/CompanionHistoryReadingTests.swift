@@ -48,6 +48,9 @@ import UIKit
     private(set) var cursors: [Int64] = []
     /// A page arrives once the test has seen the screen without it.
     var releasedPages = 0
+    /// What the next older page has in place of messages.
+    enum Content { case messages, nothing, tools }
+    var content = Content.messages
     static let newest = 200
     func events() -> AsyncStream<CompanionEvent> { AsyncStream { $0.finish() } }
     private func page(before: Int64) -> [CompanionTimelineItem] {
@@ -70,7 +73,12 @@ import UIKit
         while releasedPages < page { try await Task.sleep(for: .milliseconds(5)) }
         try await whenReady()
         let next = before - 20
-        return .init(items: self.page(before: before), hasEarlierMessages: next > 1, nextBeforeSequence: next > 1 ? next : nil, lastSequence: Self.newest)
+        let items: [CompanionTimelineItem] = switch content {
+        case .messages: self.page(before: before)
+        case .nothing: []
+        case .tools: [.tool(.init(id: "run-\(before)", name: "Read file", summary: "Preview file", state: .completed, kind: .read))]
+        }
+        return .init(items: items, hasEarlierMessages: next > 1, nextBeforeSequence: next > 1 ? next : nil, lastSequence: Self.newest)
     }
 }
 
@@ -588,6 +596,42 @@ import UIKit
             XCTAssertNil(bookmark.viewport.frames["activity:tool:start-181"], "The two runs are one row now")
             XCTAssertEqual(try XCTUnwrap(visibleEntryDistance(entry, bookmark: bookmark)), before, accuracy: 1)
             XCTAssertFalse(bookmark.position.followsLatest)
+        }
+    }
+
+    /// Holding the reader's place waits for new layout, and a page that brings little or none left that wait to time out.
+    func testAPageThatAddsNoHeightDoesntHoldTheReader() async throws {
+        for content in [PagedHistoryService.Content.nothing, .tools] {
+            try await withPagedChat { service, store, window, scroll, bookmark in
+                let target = CompanionPreviewService.target
+                service.content = content
+                scrollUp(scroll, to: 200)
+                try await waitUntil(in: window, bookmark: bookmark) { service.cursors.count == 1 }
+                let entry = "message:paged-184"
+                let before = try XCTUnwrap(visibleEntryDistance(entry, bookmark: bookmark))
+                service.releasedPages = 5
+                try await waitUntil(in: window, bookmark: bookmark) { !store.conversation(for: target).isLoadingEarlier }
+                XCTAssertEqual(service.cursors.count, 5, "Pages without messages lead on to the next")
+                for _ in 0..<20 { try await nextDisplayFrame(in: window) }
+                XCTAssertFalse(bookmark.viewport.isRestoring, "\(content)")
+                XCTAssertEqual(try XCTUnwrap(visibleEntryDistance(entry, bookmark: bookmark)), before, accuracy: 1, "\(content)")
+            }
+        }
+    }
+
+    /// Only the transcript on screen can keep the reader's place, so its page goes with it.
+    func testLeavingTheChatDropsThePageBeingRead() async throws {
+        try await withPagedChat { service, store, window, scroll, bookmark in
+            let target = CompanionPreviewService.target
+            scrollUp(scroll, to: 200)
+            try await waitUntil(in: window, bookmark: bookmark) { service.cursors.count == 1 }
+            XCTAssertTrue(store.conversation(for: target).isLoadingEarlier)
+            (window.rootViewController as? ReadingHost)?.unmount()
+            try await waitUntil(in: window) { !store.conversation(for: target).isLoadingEarlier }
+            service.releasedPages = 1
+            for _ in 0..<20 { try await nextDisplayFrame(in: window) }
+            XCTAssertEqual(store.conversation(for: target).items.count, 22)
+            XCTAssertNil(store.conversation(for: target).earlierError)
         }
     }
 

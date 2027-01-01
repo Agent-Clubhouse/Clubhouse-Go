@@ -1091,8 +1091,9 @@ struct CompanionConversation: Equatable, Sendable {
     /// The older page being read. A reload or another session drops it, and with it that page's answer.
     var earlierLoad: UUID?
     var earlierError: String?
-    /// The live sequence when an older page was last added. Timelines up to it were published without that page.
-    var earlierJoinedAt: Int?
+    /// The rows older pages added, and the ones they completed, each with the live sequence when its page joined. An event
+    /// up to that sequence was published without the page, though it can arrive after it.
+    var earlierRows: [String: Int] = [:], completedRows: [String: Int] = [:]
     var lastSequence: Int?
     var requiresResync = false
     var sessionID: String?
@@ -1157,6 +1158,12 @@ struct CompanionConversation: Equatable, Sendable {
         }
     }
 
+    /// An update to one row from before an older page completed it. The row already has what this says.
+    func predatesCompletion(ofRow id: String, _ sequence: Int?) -> Bool {
+        guard let sequence, let completedAt = completedRows[id] else { return false }
+        return sequence <= completedAt
+    }
+
     /// Every message with this id, without reading unrelated history.
     func messages(withID id: String) -> [CompanionTimelineItem] {
         guard let found = messageIndices[id] else { return [] }
@@ -1215,6 +1222,24 @@ struct CompanionConversation: Equatable, Sendable {
             messageIndices[message.id] = (index, index)
         }
     }
+    /// A whole timeline published before an older page joined, with what that page added and completed.
+    func keepingEarlier(_ incoming: [CompanionTimelineItem], sequence: Int) -> [CompanionTimelineItem] {
+        let added = earlierRows.filter { sequence <= $0.value }, completed = completedRows.filter { sequence <= $0.value }
+        guard !added.isEmpty || !completed.isEmpty else { return incoming }
+        let ids = Set(incoming.map(\.id))
+        var shown: [String: CompanionTimelineItem] = [:], earlier: [CompanionTimelineItem] = []
+        for item in items {
+            if completed[item.id] != nil { shown[item.id] = item }
+            if added[item.id] != nil, !ids.contains(item.id) { earlier.append(item) }
+        }
+        return earlier + incoming.map { item in
+            guard let whole = shown[item.id] else { return item }
+            // Text only grows, so a copy at least as long isn't from before the page.
+            if case .message(let new) = item, case .message(let old) = whole, new.text.utf8.count >= old.text.utf8.count { return item }
+            return whole
+        }
+    }
+
     static func == (lhs: Self, rhs: Self) -> Bool {
         lhs.items == rhs.items && lhs.isLoading == rhs.isLoading && lhs.isLoaded == rhs.isLoaded
             && lhs.error == rhs.error && lhs.hasEarlierMessages == rhs.hasEarlierMessages

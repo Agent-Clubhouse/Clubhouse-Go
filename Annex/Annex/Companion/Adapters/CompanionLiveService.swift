@@ -590,8 +590,9 @@ import ClubhouseTransport
                     }
                     projection = current
                     base = chatBases[target]
-                    // The kept transcript may reach further back than this page.
-                    if let base { hasEarlierMessages = base.hasEarlierMessages; nextBeforeSequence = base.nextBeforeSequence }
+                    // The kept transcript may reach further back than this page, and without a base nothing says how far.
+                    hasEarlierMessages = base?.hasEarlierMessages ?? hasEarlierMessages
+                    nextBeforeSequence = base?.nextBeforeSequence
                 }
                 if chatBreaks[target.hostID] != chatBreak { projection.controls.awaitingStartModel = false }
                 // Live events received while HTTP was in flight are applied after its snapshot.
@@ -668,9 +669,11 @@ import ClubhouseTransport
                                                       limit: CompanionChatBase.earlierLimit))
             }
         } catch {
-            guard stillJoins(), !(error is CancellationError) else { throw CancellationError() }
+            guard stillJoins(), !Task.isCancelled, !(error is CancellationError) else { throw CancellationError() }
             throw CompanionServiceError.unavailable(Self.readableError(error))
         }
+        // The chat can have moved on during the read. Its answer is then neither an error to show nor worth replaying.
+        guard stillJoins() else { throw CancellationError() }
         guard page["sessionId"]?.string == sessionID else {
             throw CompanionServiceError.unavailable("Earlier messages are no longer available.")
         }
@@ -683,9 +686,11 @@ import ClubhouseTransport
         projections[target] = projection
         let hasEarlierMessages = page["truncated"].boolValue, next = CompanionChatBase.cursor(in: page, before: before)
         // Catching up continues from the base, so it has to reach as far back as what's shown.
-        _ = chatBases[target]?.beforeBreak?.prepend(older)
-        chatBases[target]?.hasEarlierMessages = hasEarlierMessages
-        chatBases[target]?.nextBeforeSequence = next
+        if chatBases[target]?.sessionID == sessionID {
+            _ = chatBases[target]?.beforeBreak?.prepend(older)
+            chatBases[target]?.hasEarlierMessages = hasEarlierMessages
+            chatBases[target]?.nextBeforeSequence = next
+        }
         return .init(items: joined.added, completed: joined.completed, hasEarlierMessages: hasEarlierMessages,
                      nextBeforeSequence: next, lastSequence: projection.lastSequence)
     }

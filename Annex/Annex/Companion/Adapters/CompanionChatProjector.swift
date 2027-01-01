@@ -595,6 +595,7 @@ nonisolated struct CompanionChatProjector {
         loose.questions.merge(older.loose.questions) { mine, _ in mine }
         loose.turnStarted = loose.turnStarted || older.loose.turnStarted
         terminalRemovedIDs.formUnion(older.terminalRemovedIDs)
+        runtimeOwnedMessageIDs.formUnion(older.runtimeOwnedMessageIDs)
         return (added, completed)
     }
 

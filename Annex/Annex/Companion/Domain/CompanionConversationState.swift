@@ -49,6 +49,10 @@ nonisolated struct CompanionConversationChrome: Equatable, Sendable {
         hasEarlierMessages && nextBeforeSequence != nil && !isLoadingEarlier && earlierError == nil
             && itemCount < CompanionConversation.maximumInlineItems
     }
+    /// A failed page can be asked for again. Past the limit, or with nowhere to read from, the archive has the rest.
+    var canRetryEarlier: Bool {
+        earlierError != nil && hasEarlierMessages && nextBeforeSequence != nil && itemCount < CompanionConversation.maximumInlineItems
+    }
     func hasSamePaging(as conversation: CompanionConversation) -> Bool {
         hasEarlierMessages == conversation.hasEarlierMessages && nextBeforeSequence == conversation.nextBeforeSequence
             && isLoadingEarlier == conversation.isLoadingEarlier && earlierError == conversation.earlierError

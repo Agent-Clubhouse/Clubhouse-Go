@@ -569,7 +569,7 @@ struct CompanionConversationView: View, Equatable {
     /// Recovery owns loading/errors above the transcript; earlier messages and settled empty-state content stay here.
     /// An older page goes above the oldest loaded message, so it's offered only where that message is laid out.
     @ViewBuilder private func timelineHeader(recoveryIsVisible: Bool, showsOldestLoaded: Bool, loadEarlier: @escaping () -> Void) -> some View {
-        let loadsInline = conversation.canLoadEarlierInline || conversation.isLoadingEarlier || conversation.earlierError != nil
+        let loadsInline = conversation.canLoadEarlierInline || conversation.isLoadingEarlier || conversation.canRetryEarlier
         if loadsInline {
             if showsOldestLoaded {
                 // One height for every state, so the messages below don't move as it changes.
@@ -710,6 +710,8 @@ private struct CompanionConversationTranscript<Header: View>: View, Equatable {
     @State private var followLatest = true
     @State private var readingScrollPosition = ScrollPosition(edge: .bottom)
     @State private var openingWindowStartID: String?
+    /// The older page this transcript is reading. It ends with the mount, which alone can keep the reader's place as it joins.
+    @State private var earlierLoad: Task<Void, Never>?
     /// How many entries from `openingWindowStartID` to lay out; nil reaches the newest.
     @State private var windowEndLimit: Int?
     @ScaledMetric(relativeTo: .body) private var navigationClearance: CGFloat = 40
@@ -1589,6 +1591,8 @@ private struct CompanionConversationTranscript<Header: View>: View, Equatable {
             traceOpening(.unmounted, firstEntryID: entries.first?.id)
             #endif
             hasDisappeared = true
+            earlierLoad?.cancel()
+            earlierLoad = nil
             hasInitializedMount = false
             splitState.reset(for: target)
             // Monotonic registry ownership fences late TabView/navigation disappears after a newer mount has
@@ -1655,27 +1659,32 @@ private struct CompanionConversationTranscript<Header: View>: View, Equatable {
         let chat = store.conversationChrome(for: target)
         guard chat.canLoadEarlierInline, !chat.isLoading, !chat.requiresResync,
               let oldest = store.timelineRows(for: target).first, isLaidOut(oldest) else { return }
-        // Scrolling without a finger, as VoiceOver does, can leave the bottom as SwiftUI's target. The loading row's
-        // layout would then return the reader there.
-        if !readingScrollPosition.isPositionedByUser, readingScrollPosition.edge == .bottom {
-            readingScrollPosition.scrollTo(y: metrics.normalizedOffset)
-        }
         loadEarlier()
     }
 
     private func loadEarlier() {
-        guard !isPrewarming else { return }
-        Task {
-            await store.loadEarlier(for: target, whenReady: { await readerToSettle() }, joined: { earlierJoined(above: $0) })
+        guard !isPrewarming, !hasDisappeared, ownsReadingViewport, !store.conversationChrome(for: target).isLoadingEarlier else { return }
+        // Scrolling without a finger, as VoiceOver does, can leave the bottom as SwiftUI's target. The loading row's
+        // layout would then return the reader there.
+        if !followLatest, !readingScrollPosition.isPositionedByUser, readingScrollPosition.edge == .bottom,
+           let metrics = readingViewport.metrics {
+            readingScrollPosition.scrollTo(y: metrics.normalizedOffset)
+        }
+        earlierLoad?.cancel()
+        earlierLoad = Task {
+            await store.loadEarlier(for: target, whenReady: { try await readerToSettle() }, joined: { earlierJoined(above: $0) })
         }
     }
 
     /// Rows can't be added above a finger or a fling without moving what's under it, so a page waits for the scroll to end.
-    private func readerToSettle() async {
-        while !Task.isCancelled, !hasDisappeared, ownsReadingViewport,
-              readingViewport.isInteracting || readingViewport.gesture.hasStarted
-                || readingViewport.isRestoring || readingViewport.isScrollingToTop {
-            do { try await AnnexClock.live.sleep(.milliseconds(30)) } catch { return }
+    /// A chat that left the screen drops it: whatever shows the chat next has its own place to keep.
+    private func readerToSettle() async throws {
+        while true {
+            try Task.checkCancellation()
+            guard !hasDisappeared, ownsReadingViewport else { throw CancellationError() }
+            guard readingViewport.isInteracting || readingViewport.gesture.hasStarted
+                    || readingViewport.isRestoring || readingViewport.isScrollingToTop else { return }
+            try await AnnexClock.live.sleep(.milliseconds(30))
         }
     }
 
@@ -1696,10 +1705,14 @@ private struct CompanionConversationTranscript<Header: View>: View, Equatable {
             setFollowing(false, reason: .earlier)
             if let metrics = readingViewport.metrics { saveReadingPosition(metrics) }
             anchorBelowJoin(oldest, rows: rows)
-            // As for Show earlier, guard geometry saves before the rows arrive.
-            frameSink.advancePositionGeneration()
-            readingViewport.holdForScroll()
-            readingViewport.restoreOffset = nil
+            // A page that only completed a row may not change the layout, and a hold would wait for it. If the row grows,
+            // the reader keeps their place as for any other row that does.
+            if rows.map(\.id) != previous.map(\.id) {
+                // As for Show earlier, guard geometry saves before the rows arrive.
+                frameSink.advancePositionGeneration()
+                readingViewport.holdForScroll()
+                readingViewport.restoreOffset = nil
+            }
             splitState.activeTurnWindowStartID = nil
             splitState.pendingQuietSettle = false
         }
