@@ -9,26 +9,35 @@ import zlib
 
 private let limits = CompanionAttachmentLimits(imageTypes: ["image/png", "image/jpeg", "image/gif", "image/webp"], maxImageBytes: 3_932_160, maxCount: 10)
 
+/// Both noise fixtures consume the same deterministic sequence in channel order.
+private struct PixelNoise {
+    private var seed: UInt32 = 7
+
+    mutating func next() -> UInt32 {
+        seed = seed &* 1_664_525 &+ 1_013_904_223
+        return seed
+    }
+}
+
 /// Left half red, right half blue, so a rotation shows in the pixels as well as the size.
 private func bitmap(width: Int, height: Int, alpha: Bool = false, noise: Bool = false, opaqueAlpha: Bool = false, noiseRows: Int? = nil) -> CGImage {
     let context = CGContext(data: nil, width: width, height: height, bitsPerComponent: 8, bytesPerRow: 0, space: CGColorSpace(name: CGColorSpace.sRGB)!,
                             bitmapInfo: alpha || opaqueAlpha ? CGImageAlphaInfo.premultipliedLast.rawValue : CGImageAlphaInfo.noneSkipLast.rawValue)!
-    if noise, let pixels = context.data?.bindMemory(to: UInt8.self, capacity: context.bytesPerRow * height) {
-        var seed: UInt32 = 7
+    if noise, let pixels = context.data {
+        var generator = PixelNoise()
         context.setFillColor(red: 0.15, green: 0.18, blue: 0.22, alpha: 1)
         context.fill(CGRect(x: 0, y: 0, width: width, height: height))
-        func sample() -> UInt8 {
-            seed = seed &* 1_664_525 &+ 1_013_904_223
-            return UInt8(truncatingIfNeeded: seed >> 24)
-        }
+        let stride = context.bytesPerRow
         for row in 0..<(noiseRows ?? height) {
-            for column in 0..<width {
-                let offset = row * context.bytesPerRow + column * 4
-                let opacity = alpha ? sample() : 255
-                for channel in 0..<3 {
-                    pixels[offset + channel] = UInt8(Int(sample()) * Int(opacity) / 255)
-                }
-                pixels[offset + 3] = opacity
+            var offset = row * stride
+            for _ in 0..<width {
+                let opacity = alpha ? generator.next() >> 24 : 255
+                let red = (generator.next() >> 24) * opacity / 255
+                let green = (generator.next() >> 24) * opacity / 255
+                let blue = (generator.next() >> 24) * opacity / 255
+                let rgba = (red << 24) | (green << 16) | (blue << 8) | opacity
+                pixels.storeBytes(of: rgba.bigEndian, toByteOffset: offset, as: UInt32.self)
+                offset += 4
             }
         }
     } else {
@@ -86,16 +95,17 @@ private func packedPNG(width: Int, height: Int, opacity: UInt16? = nil) throws -
         let rowLength = width * 8 + 1
         scanlines = Data(count: rowLength * height)
         scanlines.withUnsafeMutableBytes { (bytes: UnsafeMutableRawBufferPointer) in
-            var seed: UInt32 = 7
+            var generator = PixelNoise()
+            let alpha = UInt64(opacity)
             for row in 0..<height {
-                for column in 0..<width {
-                    let pixel = row * rowLength + 1 + column * 8
-                    for channel in 0..<3 {
-                        seed = seed &* 1_664_525 &+ 1_013_904_223
-                        bytes.storeBytes(of: UInt16(truncatingIfNeeded: seed >> 16).bigEndian,
-                                         toByteOffset: pixel + channel * 2, as: UInt16.self)
-                    }
-                    bytes.storeBytes(of: opacity.bigEndian, toByteOffset: pixel + 6, as: UInt16.self)
+                var offset = row * rowLength + 1
+                for _ in 0..<width {
+                    let red = UInt64(generator.next() >> 16)
+                    let green = UInt64(generator.next() >> 16)
+                    let blue = UInt64(generator.next() >> 16)
+                    let rgba = (red << 48) | (green << 32) | (blue << 16) | alpha
+                    bytes.storeBytes(of: rgba.bigEndian, toByteOffset: offset, as: UInt64.self)
+                    offset += 8
                 }
             }
         }
