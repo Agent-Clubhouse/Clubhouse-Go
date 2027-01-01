@@ -229,6 +229,10 @@ import WebKit
         XCTAssertEqual(slow.reason, "ended", "A slow crash loop must end too")
         XCTAssertEqual(slow.mount, CompanionHTMLPreviewLife.maximumRecoveries)
 
+        var opened = CompanionHTMLPreviewLife()
+        opened.change(to: .active)
+        XCTAssertEqual(opened, CompanionHTMLPreviewLife(), "Opening in an active app changes nothing")
+
         var resting = CompanionHTMLPreviewLife()
         resting.change(to: .inactive); resting.change(to: .active)
         XCTAssertEqual(resting.mount, 0, "A brief interruption keeps the same page")

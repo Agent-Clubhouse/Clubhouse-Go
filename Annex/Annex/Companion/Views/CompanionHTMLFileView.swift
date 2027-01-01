@@ -86,7 +86,7 @@ struct CompanionHTMLFileView: View {
     /// Another HTML file is open on top. Only one page may run at a time, so this one starts again when it returns.
     var covered = false
     /// Whether the computer holding `siblings` can answer now.
-    var connected: @MainActor () -> Bool = { true }
+    var connected: @MainActor @Sendable () -> Bool = { true }
     @State private var showingInfo = false
     @State private var sourceMode = false
     @State private var life = CompanionHTMLPreviewLife()
@@ -134,7 +134,7 @@ struct CompanionHTMLFileView: View {
                     Text("Show Source").frame(minHeight: 44)
                 }
                 Spacer(minLength: 0)
-            } else if covered || life.suspended {
+            } else if covered || life.suspended || scenePhase == .background {
                 Color.clear
             } else {
                 let showsZoomPill = CompanionHTMLZoom.shouldShowResetPill(zoomScale)
@@ -147,12 +147,12 @@ struct CompanionHTMLFileView: View {
                     ownerID: owner ?? ownerID,
                     zoomResetToken: zoomResetToken,
                     onZoomScaleChange: { updateZoom(Double($0)) },
-                    siblings: siblings.map { .init(source: $0.afterReconnecting(connected: { connected() }), open: openLink) },
+                    siblings: siblings.map { .init(source: $0.afterReconnecting(connected: { [connected] in connected() }), open: openLink) },
                     terminated: {
                         life.processEnded($0)
                         updateZoom(CompanionHTMLZoom.minimumScale)
                     },
-                    paused: life.paused
+                    paused: life.paused || scenePhase != .active
                 )
                 .id(life.mount)
                 .frame(maxHeight: .infinity)
@@ -230,7 +230,8 @@ struct CompanionHTMLFileView: View {
         .onChange(of: sourceMode) { _, isSource in
             if isSource { updateZoom(CompanionHTMLZoom.minimumScale) }
         }
-        .onChange(of: scenePhase) { _, phase in
+        // A file can finish loading after the app has already left, so the first phase counts too.
+        .onChange(of: scenePhase, initial: true) { _, phase in
             life.change(to: phase)
             if phase == .background { updateZoom(CompanionHTMLZoom.minimumScale) }
         }

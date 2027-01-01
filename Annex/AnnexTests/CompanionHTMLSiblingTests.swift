@@ -23,6 +23,8 @@ import WebKit
 
     override func tearDown() async throws {
         coordinator?.retire(); coordinator = nil; probe = nil; schemeProbe = nil
+        // SwiftUI can hold a closed window's page a little longer, and only one preview may be open at a time.
+        page().flatMap(owner)?.retire()
         closeWindow?(); closeWindow = nil; window = nil; opened = []
         try await super.tearDown()
     }
@@ -240,6 +242,38 @@ import WebKit
         XCTAssertFalse(second.configuration.websiteDataStore === first.configuration.websiteDataStore)
         XCTAssertFalse(second.configuration.websiteDataStore.isPersistent)
         XCTAssertGreaterThan(desktop.read.count, reads, "Nothing is kept from the old page")
+    }
+
+    func testAPageOpenedInTheBackgroundWaitsForTheApp() async throws {
+        try await CompanionHTMLWebKitTestSupport.warmUpIfNeeded(in: self)
+        let (model, desktop) = companionModel()
+        model.phase = .background
+        try open(model)
+        for phase in [ScenePhase.background, .inactive] {
+            model.phase = phase
+            for _ in 0..<10 {
+                try await Task.sleep(for: .milliseconds(50))
+                XCTAssertNil(page(), "No page, so no script, may exist before the app is active")
+            }
+        }
+        XCTAssertTrue(desktop.resolved.isEmpty); XCTAssertTrue(desktop.read.isEmpty)
+        model.phase = .active
+        let view = try await workingPage()
+        XCTAssertEqual(owner(of: view)?.paused, false)
+    }
+    func testAPageOpenedWhileInactiveStartsWithItsLimitsPaused() async throws {
+        try await CompanionHTMLWebKitTestSupport.warmUpIfNeeded(in: self)
+        let (model, _) = companionModel()
+        model.phase = .inactive
+        try open(model)
+        let view = try await workingPage()
+        let coordinator = try XCTUnwrap(owner(of: view))
+        XCTAssertTrue(coordinator.paused)
+        XCTAssertNil(coordinator.setupWatchdog); XCTAssertNil(coordinator.watchdog)
+        XCTAssertNil(coordinator.heartbeat); XCTAssertNil(coordinator.pendingProbe)
+        model.phase = .active
+        try await waitUntilMet("The page's checks to start") { !coordinator.paused && coordinator.heartbeat != nil }
+        XCTAssertTrue(page() === view, "Becoming active keeps the same page")
     }
 
     func testALostProcessReloadsOnceAndThenStaysStopped() async throws {

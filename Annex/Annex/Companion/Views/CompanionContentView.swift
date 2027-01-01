@@ -1362,7 +1362,7 @@ private struct CompanionContentPage: View {
             CompanionHTMLFileView(content: content, origin: originLabel, onZoomScaleChange: { htmlZoomScale = $0 },
                                   siblings: htmlSiblings, owner: htmlOwner ?? ownHTMLOwner, openSibling: { openSibling = $0 },
                                   covered: openSibling.map { ["html", "htm"].contains(($0 as NSString).pathExtension.lowercased()) } ?? false,
-                                  connected: { [store, target] in store.host(for: target)?.connection.canOperate == true })
+                                  connected: { [weak store, target] in store?.host(for: target)?.connection.canOperate != false })
                 .navigationDestination(item: $openSibling) { path in
                     CompanionContentPage(source: .entry(path), store: store, target: target, archiveLinkRules: archiveLinkRules,
                                          htmlOwner: htmlOwner ?? ownHTMLOwner, loaded: { _ in }, close: close)

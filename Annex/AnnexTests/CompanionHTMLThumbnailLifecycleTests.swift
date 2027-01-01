@@ -367,6 +367,24 @@ import WebKit
         XCTAssertEqual(renders, 2)
         XCTAssertEqual(box.state.cachedSnapshot(for: box.key), Data([7]))
     }
+    func testAWaitingCardDoesNotTakeTheLeaseInTheBackground() async throws {
+        let box = PipelineStateBox()
+        let lease = try XCTUnwrap(box.state.begin(box.key))
+        var epoch: Int? = 0
+        var reads = 0
+        let waiter = Task {
+            await box.load(revision: box.state.revision, read: { reads += 1; return box.card }, appEpoch: { epoch })
+        }
+        try await Task.sleep(for: .milliseconds(150))
+        epoch = nil
+        box.state.abandon(lease)
+        try await Task.sleep(for: .milliseconds(400))
+        XCTAssertEqual(reads, 0, "A second card for the same file must not read in the background")
+        let free = try XCTUnwrap(box.state.begin(box.key)); box.state.abandon(free)
+        epoch = 1
+        let result = await waiter.value
+        XCTAssertEqual(result, Data([7])); XCTAssertEqual(reads, 1)
+    }
     func testACardWaitingInTheBackgroundEndsWhenItsScopeDoes() async throws {
         let box = PipelineStateBox()
         let request = Task {

@@ -47,7 +47,7 @@ import SwiftUI
                 try? await Task.sleep(for: .milliseconds(50))
                 // invalidate() can release every lease and bump the revision before SwiftUI cancels this task.
                 guard !Task.isCancelled, isCurrent(), state.wrappedValue.accepts(scope),
-                      revisionMatches() else { return nil }
+                      revisionMatches(), appEpoch() == visible else { return nil }
                 if let result = state.wrappedValue.cached(key) { return result.snapshot }
                 lease = state.wrappedValue.begin(key)
             }
