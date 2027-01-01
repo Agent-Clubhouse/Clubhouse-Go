@@ -101,7 +101,7 @@ import WebKit
                     scope: "fixture", state: binding, isCurrent: { true }, read: {
                         reads += 1
                         return content
-                    }, render: { _, _, _ in XCTFail("Refused content must never render"); return nil })
+                    }, render: { _, _, _, _ in XCTFail("Refused content must never render"); return nil })
                 XCTAssertNil(result)
             }
             XCTAssertEqual(reads, 1, "A permanent no-text refusal must not be fetched again: \(content.name)")
@@ -197,7 +197,7 @@ import WebKit
                 scope: "fixture", state: binding, isCurrent: { true }, read: {
                     reads += 1
                     return CompanionContent(kind: "text", name: reference.label, mimeType: "text/html", text: "<p>Card</p>")
-                }, render: { _, _, _ in
+                }, render: { _, _, _, _ in
                     renders += 1
                     return renders == 1 ? nil : Data([7])
                 }, renderAttempts: 1)
@@ -407,7 +407,7 @@ import WebKit
               foregroundEpoch: @escaping @MainActor () -> Int? = { 0 }) async -> Data? {
         await CompanionHTMLThumbnailRequestPipeline.load(reference: reference, dark: false, scope: "fixture",
             state: Binding(get: { self.state }, set: { self.state = $0 }), revision: revision,
-            isCurrent: isCurrent, read: read, render: { _, _, _ in await render() },
+            isCurrent: isCurrent, read: read, render: { _, _, _, _ in await render() },
             retryDelay: retryDelay, retryWindow: retryWindow, foregroundEpoch: foregroundEpoch)
     }
 }
@@ -465,7 +465,7 @@ import WebKit
                     await self.hold(reference, duringRender: false)
                     if Task.isCancelled { self.cancelledReads[reference.id, default: 0] += 1 }
                     return CompanionContent(kind: "text", name: reference.label, mimeType: "text/html", text: "<p>Card</p>")
-                }, render: { _, _, _ in
+                }, render: { _, _, _, _ in
                     await self.hold(reference, duringRender: true)
                     return Data([7])
                 })

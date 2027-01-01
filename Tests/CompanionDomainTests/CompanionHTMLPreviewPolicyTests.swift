@@ -214,3 +214,135 @@ import ClubhouseTransport
         #expect(unrelated.text != CompanionHTMLSamplePages.sources["a-cdn-chart.html"])
     }
 }
+
+struct CompanionHTMLThumbnailMetadataTests {
+    private typealias Metadata = CompanionHTMLThumbnailMetadata
+    /// The shape of the page that showed as tiny unstyled text on white.
+    private static let shell = """
+    <!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="theme-color" content="#04070d"><meta name="color-scheme" content="dark">
+    <title>Agents Wrapped 2026</title><link rel="stylesheet" href="show.css"></head>
+    <body><span>Agents / 2026</span><button>Chapters</button><div>15.95B</div><script src="app.js"></script></body></html>
+    """
+
+    @Test func testExternalShellIsReadWithoutRunningIt() {
+        let page = Metadata(Self.shell)
+        #expect(page.title == "Agents Wrapped 2026" && page.colorScheme == .dark)
+        #expect(page.themeColor(dark: true) == .init("#04070d") && page.themeColor(dark: false) == .init("#04070d"))
+        #expect(page.localStylesheets == ["show.css"] && !page.hasUnavailableStylesheet)
+        #expect(page.hasExternalScript && !page.hasInlineStyle && !page.isBodyEmpty)
+        #expect(page.needsFallback(loadedStylesheets: 0) && !page.needsFallback(loadedStylesheets: 1))
+    }
+
+    @Test(arguments: [
+        // (source, falls back with no sheets, falls back with one)
+        ("<style>p{color:red}</style><link rel=stylesheet href=a.css><script src=a.js></script><p>Styled</p>", false, false),
+        ("<p>Plain page, nothing missing</p>", false, false),
+        ("<p>Plain page</p><script>let a = 1</script>", false, false),
+        ("<div id='root'></div><script src='app.js'></script>", true, true),
+        ("<div id='app'> </div><noscript>Enable JavaScript</noscript><script>boot()</script>", true, true),
+        ("<link rel=stylesheet href=a.css><div id=root></div><script type=module src=app.js></script>", true, true),
+        ("<link rel=stylesheet href='https://cdn.invalid/a.css'><h1>Remote</h1>", true, false),
+        ("<link rel=stylesheet href='../a.css'><h1>Outside</h1>", true, false),
+        ("<h1>Styled by script</h1><script src='https://cdn.invalid/t.js'></script>", true, false),
+        ("<style>@import url(https://cdn.invalid/a.css);</style><link rel=stylesheet href=a.css><h1>Imports</h1>", true, false),
+        ("<div id=root></div><script type='application/ld+json'>{}</script>", false, false),
+        ("<!-- <style>p{}</style> --><template><style>p{}</style><p>x</p></template><div></div><script src=a.js></script>", true, true)
+    ])
+    func testFallbackIsOnlyForPagesWithoutAUsableLook(_ source: String, _ alone: Bool, _ styled: Bool) {
+        let page = Metadata(source)
+        #expect(page.needsFallback(loadedStylesheets: 0) == alone, "\(source)")
+        #expect(page.needsFallback(loadedStylesheets: 1) == styled, "\(source)")
+    }
+
+    @Test func testColorSchemeAndThemeColorAreStrictAllowlists() {
+        for scheme in Metadata.ColorScheme.allCases {
+            #expect(Metadata("<META NAME='Color-Scheme' CONTENT=' \(scheme.rawValue.uppercased()) '>").colorScheme == scheme)
+        }
+        for bad in ["", "normal", "dark;background:red", "dark\"><script>", "dark light dark", "url(https://x.invalid)", "dark&quot;&gt;&lt;script&gt;"] {
+            #expect(Metadata("<meta name=color-scheme content='\(bad)'>").colorScheme == nil, "\(bad)")
+        }
+        #expect(Metadata.ThemeColor("#abc") == Metadata.ThemeColor("#AABBCC"))
+        for bad in ["", "#", "#12", "#1234", "#12345", "#1234567", "#12345g", "#+12345", "red", "rgb(0,0,0)", "04070d", "#04070d;", "url(#123456)", "#１２３"] {
+            #expect(Metadata.ThemeColor(bad) == nil, "\(bad)")
+        }
+        #expect(Metadata.ThemeColor("#04070d")?.isDark == true && Metadata.ThemeColor("#ffd400")?.isDark == false)
+        let paired = Metadata("<meta name=theme-color content=#fff media='(prefers-color-scheme: light)'><meta name=theme-color content=#000 media='(prefers-color-scheme:dark)'><meta name=theme-color content=#f00 media='print'>")
+        #expect(paired.themeColor(dark: true) == .init("#000") && paired.themeColor(dark: false) == .init("#fff"))
+    }
+
+    @Test func testTextInsideCodeCommentsAndQuotesIsNeverMetadata() {
+        let hidden = """
+        <script>const a = '<meta name=color-scheme content=dark><title>Script</title><link rel=stylesheet href=a.css>'</script>
+        <style>/* <meta name=theme-color content=#000> */</style><!-- <title>Comment</title><meta name=color-scheme content=dark> -->
+        <template><title>Template</title></template><p title="<meta name=color-scheme content=dark>">x</p><svg><title>Icon</title></svg><textarea><title>Field</title></textarea>
+        """
+        let page = Metadata(hidden)
+        #expect(page.title == nil && page.colorScheme == nil && page.themeColor(dark: true) == nil && page.localStylesheets.isEmpty && !page.hasInlineStyle)
+        #expect(Metadata(hidden + "<title>Real</title>").title == "Real")
+    }
+
+    @Test func testTitleIsBoundedPlainText() {
+        #expect(Metadata("<title>\n  Q1 &amp; Q2 \t&#8211; caf&#xE9; &amp;lt; </title>").title == "Q1 & Q2 – café &lt;")
+        #expect(Metadata("<title>a\u{202E}b\u{0}\u{7}\u{2066}c</title>").title == "abc")
+        #expect(Metadata("<title><img src=x onerror=alert(1)></title>").title == "<img src=x onerror=alert(1)>", "Shown as text, never as markup")
+        #expect(Metadata("<title>&#0;&#xD800;&#99999999;&bogus; &</title>").title?.contains("&bogus; &") == true)
+        #expect(Metadata("<title> \n </title>").title == nil)
+        let long = Metadata("<title>" + String(repeating: "long ", count: 5000) + "</title>").title
+        #expect((long?.count ?? 0) <= Metadata.titleLength && long?.hasSuffix("…") == true)
+        let marks = Metadata("<title>a" + String(repeating: "\u{301}", count: 5000) + "</title>").title
+        #expect((marks?.unicodeScalars.count ?? .max) <= Metadata.titleLength * 4)
+    }
+
+    @Test func testStylesheetLinksKeepOnlyNearbyCSS() {
+        let page = Metadata("""
+        <link rel="Preload StyleSheet" href="a.css?v=2#x"><link rel=stylesheet href="css/my%20b.css"><link rel=stylesheet href=a.css>
+        <link rel="alternate stylesheet" href=alt.css><link rel=stylesheet media=print href=print.css><link rel=icon href=i.css>
+        """)
+        #expect(page.localStylesheets == ["a.css", "css/my b.css"] && !page.hasUnavailableStylesheet)
+        for href in ["../a.css", "/a.css", "//h/a.css", "https://h.invalid/a.css", "file:///a.css", "data:text/css,p{}", "a.js", "a.css.html", "%2e%2e/a.css", "a%2fb.css", "document", "a.css:12"] {
+            let refused = Metadata("<link rel=stylesheet href='\(href)'>")
+            #expect(refused.localStylesheets.isEmpty && refused.hasUnavailableStylesheet, "\(href)")
+        }
+        let many = Metadata((0..<50).map { "<link rel=stylesheet href=\($0).css>" }.joined())
+        #expect(many.localStylesheets == ["0.css", "1.css", "2.css", "3.css"])
+    }
+
+    @Test func testMalformedAndHostileSourcesEndQuickly() {
+        let size = CompanionHTMLPreviewPolicy.maximumSourceBytes
+        let clock = ContinuousClock(), start = clock.now
+        for unit in ["<", "<!--", "</", "<meta ", "<meta content='", "<title>", "</title", "<a b=", "<svg>", "&", "<title>&", "<template>", "<style>{", "=\"'", "<meta name=theme-color content=#000>"] {
+            _ = Metadata(String(repeating: unit, count: size / unit.utf8.count))
+        }
+        #expect(start.duration(to: clock.now) < .seconds(30))
+        #expect(Metadata(String(repeating: "x", count: size + 1)) == Metadata(""))
+        for cut in Self.shell.indices { _ = Metadata(String(Self.shell[..<cut])) }
+    }
+
+    @Test func testDocumentRestoresOnlyTheAllowlistedColorScheme() throws {
+        func rendered(_ source: String) throws -> String { String(decoding: try CompanionHTMLPreviewPolicy.document(source), as: UTF8.self) }
+        let page = try rendered(Self.shell)
+        #expect(page.contains("<meta name=\"color-scheme\" content=\"dark\">"))
+        #expect(!page.contains("theme-color") && !page.contains("minimum-scale"))
+        let hostile = try rendered("""
+        <meta http-equiv=refresh content='0;url=https://bad.invalid'><meta http-equiv=Content-Security-Policy content="script-src *"><base href=https://bad.invalid>
+        <meta name=color-scheme content='dark" http-equiv="refresh'><meta name=color-scheme http-equiv=refresh content='light'><p>x</p>
+        """)
+        #expect(!hostile.contains("http-equiv") && !hostile.contains("bad.invalid") && !hostile.contains("script-src"))
+        #expect(hostile.contains("<meta name=\"color-scheme\" content=\"light\">"))
+    }
+
+    @Test func testCardPolicyHasNoScriptsAndOnlyItsOwnStylesheets() throws {
+        let origin = CompanionHTMLSiblingOrigin()
+        for (csp, styles) in [(CompanionHTMLPreviewPolicy.thumbnailCSP(stylesheets: nil), "style-src 'unsafe-inline'"),
+                              (CompanionHTMLPreviewPolicy.thumbnailCSP(stylesheets: origin), "style-src 'unsafe-inline' " + origin.value)] {
+            #expect(csp.components(separatedBy: "; ") == [
+                "default-src 'none'", "script-src 'none'", styles, "img-src data: blob:", "font-src data: blob:", "media-src data: blob:", "connect-src 'none'",
+                "frame-src 'none'", "child-src 'none'", "worker-src 'none'", "object-src 'none'", "base-uri 'none'", "form-action 'none'", "sandbox"])
+        }
+        let data = Data(try CompanionHTMLPreviewPolicy.rules(documentURL: origin.documentURL, siblings: origin, scope: .stylesheetsOnly).utf8)
+        let rules = try #require(JSONSerialization.jsonObject(with: data) as? [[String: Any]])
+        #expect(rules.count == 5 && (rules[0]["action"] as? [String: String])?["type"] == "block")
+        #expect((rules[4]["trigger"] as? [String: Any])?["resource-type"] as? [String] == ["style-sheet"])
+        #expect(!String(decoding: data, as: UTF8.self).contains("script"))
+    }
+}

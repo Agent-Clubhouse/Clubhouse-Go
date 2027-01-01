@@ -27,6 +27,8 @@ import WebKit
         if scrollView.decelerationRate != .normal { scrollView.decelerationRate = .normal }
     }
     static func makeWebView(coordinator: Coordinator, scripts: Bool = true, documentHandler: (any WKURLSchemeHandler)? = nil) -> WKWebView {
+        // A chat card's page never runs scripts, whatever the caller asks for.
+        let scripts = scripts && coordinator.document.stylesheets == nil
         if scripts { CompanionHTMLThumbnail.admitForeground(coordinator) }
         let configuration = WKWebViewConfiguration()
         configuration.websiteDataStore = .nonPersistent()
@@ -81,8 +83,12 @@ import WebKit
         var retiredRuleIdentifiers: [String] = []
         var origin: CompanionHTMLSiblingOrigin?
         let siblings: CompanionHTMLSiblingLoader?
+        /// Set only for a chat card's page: the only files it may have. It never has `siblings`.
+        let stylesheets: CompanionHTMLStylesheets?
         private var requests: [ObjectIdentifier: SiblingRequest] = [:]
-        init(siblings: CompanionHTMLSiblingLoader? = nil) { self.siblings = siblings }
+        init(siblings: CompanionHTMLSiblingLoader? = nil, stylesheets: CompanionHTMLStylesheets? = nil) {
+            self.siblings = stylesheets == nil ? siblings : nil; self.stylesheets = stylesheets
+        }
         // The configuration retains this scheme handler at least as long as its WKWebView.
         // Never isolated deinit: iOS 26.0 aborts releasing one inside a task-local scope (#1129).
         nonisolated deinit {
@@ -95,6 +101,14 @@ import WebKit
             if served, urlSchemeTask.request.url != url, let siblings, let origin, urlSchemeTask.request.httpMethod == "GET",
                let requested = urlSchemeTask.request.url, let path = origin.relativePath(for: requested) {
                 serve(path, at: requested, from: siblings, to: urlSchemeTask); return
+            }
+            if served, let stylesheets, let origin, urlSchemeTask.request.httpMethod == "GET", let requested = urlSchemeTask.request.url,
+               let path = origin.relativePath(for: requested), let asset = stylesheets.assets[path] {
+                let answer = asset.response(range: nil)
+                guard let response = HTTPURLResponse(url: requested, statusCode: answer.status, httpVersion: "HTTP/1.1", headerFields: answer.headers) else {
+                    urlSchemeTask.didFailWithError(URLError(.badServerResponse)); return
+                }
+                urlSchemeTask.didReceive(response); urlSchemeTask.didReceive(answer.body); urlSchemeTask.didFinish(); return
             }
             guard !served, let url, urlSchemeTask.request.url == url, urlSchemeTask.request.httpMethod == "GET", let data,
                   let response = HTTPURLResponse(url: url, statusCode: 200, httpVersion: "HTTP/1.1", headerFields: [
@@ -193,12 +207,13 @@ import WebKit
         private var siblingLink: Task<Void, Never>?
         init(ownerID: UUID = UUID(), stopped: @escaping @MainActor (String) -> Void,
              onZoomScaleChange: (@MainActor @Sendable (CGFloat) -> Void)? = nil,
-             siblings: Siblings? = nil,
+             siblings: Siblings? = nil, stylesheets: CompanionHTMLStylesheets? = nil,
              compileRules: @escaping RuleCompiler = { identifier, source in
                  try await WKContentRuleListStore.default().compileContentRuleList(forIdentifier: identifier, encodedContentRuleList: source)
              }) {
             self.ownerID = ownerID; self.stopped = stopped; self.onZoomScaleChange = onZoomScaleChange; self.compileRules = compileRules
-            document = Document(siblings: siblings.map { CompanionHTMLSiblingLoader($0.source) }); openSibling = siblings?.open
+            document = Document(siblings: siblings.map { CompanionHTMLSiblingLoader($0.source) }, stylesheets: stylesheets)
+            openSibling = stylesheets == nil ? siblings?.open : nil
         }
         func resetZoom(animated: Bool) {
             guard !retired, let scrollView = webView?.scrollView else { return }
@@ -269,12 +284,15 @@ import WebKit
             Task { [weak self] in
                 guard let self, let webView = self.webView else { return }
                 do {
-                    let data = try CompanionHTMLPreviewPolicy.document(source)
-                    let origin = self.document.siblings.map { _ in CompanionHTMLSiblingOrigin() }
+                    let stylesheets = self.document.stylesheets
+                    let data = try CompanionHTMLPreviewPolicy.document(source, fixedScale: stylesheets?.assets.isEmpty == false)
+                    let hasOrigin = self.document.siblings != nil || stylesheets?.assets.isEmpty == false
+                    let origin = hasOrigin ? CompanionHTMLSiblingOrigin() : nil
                     let url = origin?.documentURL ?? URL(string: "\(CompanionHTMLPreviewPolicy.scheme)://\(UUID().uuidString)/document")!
                     let identifier = "companion-html-" + UUID().uuidString
                     self.ruleIdentifiers.append(identifier)
-                    let rules = try await self.compileRules(identifier, CompanionHTMLPreviewPolicy.rules(documentURL: url, siblings: origin))
+                    let rules = try await self.compileRules(identifier, CompanionHTMLPreviewPolicy.rules(documentURL: url, siblings: origin,
+                                                                                                                       scope: stylesheets == nil ? .foreground : .stylesheetsOnly))
                     guard !self.retired, self.generation == generation, let rules else {
                         WKContentRuleListStore.default().removeContentRuleList(forIdentifier: identifier) { _ in }
                         return
@@ -283,7 +301,7 @@ import WebKit
                     controller.add(rules) // Add the replacement deny policy before removing its predecessor.
                     for previous in self.appliedRules { controller.remove(previous) }
                     self.appliedRules = [rules]
-                    self.document.url = url; self.document.data = data; self.document.csp = CompanionHTMLPreviewPolicy.csp(siblings: origin); self.document.served = false; self.document.origin = origin
+                    self.document.url = url; self.document.data = data; self.document.csp = stylesheets == nil ? CompanionHTMLPreviewPolicy.csp(siblings: origin) : CompanionHTMLPreviewPolicy.thumbnailCSP(stylesheets: origin); self.document.served = false; self.document.origin = origin
                     self.allowedInitial = url
                     self.currentNavigation = webView.load(URLRequest(url: url, cachePolicy: .reloadIgnoringLocalCacheData))
                 } catch { guard !self.retired, self.generation == generation else { return }; self.stop("HTML isolation could not be configured. Source remains available.") }
@@ -310,7 +328,8 @@ import WebKit
             }
         }
         func ping() {
-            guard !retired, hasCommitted, pendingProbe == nil, let webView else { return }
+            // A chat card's sandbox refuses every script, this probe included. Its render has its own deadline.
+            guard !retired, hasCommitted, pendingProbe == nil, document.stylesheets == nil, let webView else { return }
             let probe = UUID(); pendingProbe = probe
             heartbeat?.cancel(); heartbeat = nil
             // Only an actual outstanding probe has a response deadline. A delayed idle

@@ -263,6 +263,8 @@ extension View {
     /// Hoisted in-flight "Load details" references so tail -> settled row promotion never cancels or drops a spinner (Refs #1313).
     var loadingDetailReferences: Set<CompanionRawPath> = []
     var htmlState: CompanionHTMLThumbnailState = CompanionHTMLThumbnailState()
+    /// Names of the stylesheets each HTML card asked for, so an edit to one refreshes the card.
+    @ObservationIgnored var htmlStylesheets: [String: Set<String>] = [:]
     @ObservationIgnored var detailsEpoch: UUID = UUID()
     @ObservationIgnored var detailsLoading: Bool = false
     @ObservationIgnored private var detailTasks: [CompanionRawPath: Task<Void, Never>] = [:]
@@ -742,6 +744,18 @@ private struct CompanionContentPreviews: ViewModifier {
                     guard let relay, !relay.isRetired, relay.scope == originScope, epoch == relay.detailsEpoch else { return }
                     if relay.rawDetails.count >= 24 { relay.rawDetails.removeAll() }
                     relay.rawDetails[CompanionRawPath(reference.id)] = .init(type: content.typeLabel, status: content.sizeLabel)
+                }, siblings: reference.htmlDocumentPath.map { document in
+                    .init(document: document, windows: rules.windows, resolve: { [weak store] in
+                        guard let store else { throw CancellationError() }
+                        return try await store.resolveLink($0, target: originScope.target)
+                    }, read: { [weak store] in
+                        guard let store else { throw CancellationError() }
+                        return try await store.linkContent($0, target: originScope.target, maximumFileBytes: CompanionHTMLSiblingLimits.stylesheetBytes, admit: $1)
+                    })
+                }, readStylesheets: { [weak relay] paths in
+                    guard let relay, !relay.isRetired, relay.scope == originScope else { return }
+                    if relay.htmlStylesheets.count >= 256 { relay.htmlStylesheets.removeAll() }
+                    relay.htmlStylesheets[reference.id + ":" + String(dark)] = Set(paths.map { ($0 as NSString).lastPathComponent })
                 })
         }
         let cachedImageBytes: @MainActor (CompanionMessageImage) -> CompanionImageBytes? = { [weak relay, weak store] (image: CompanionMessageImage) -> CompanionImageBytes? in
@@ -849,6 +863,10 @@ private struct CompanionContentPreviews: ViewModifier {
                 for (event, paths) in current.paths where !CompanionConversationState.sameUTF8Paths(previous.paths[event], paths) {
                     let affected = paths + (previous.paths[event] ?? [])
                     for path in affected {
+                        let name = (path.replacingOccurrences(of: "\\", with: "/") as NSString).lastPathComponent
+                        if name.lowercased().hasSuffix(".css") {
+                            keys += (relayBox.current?.htmlStylesheets ?? [:]).filter { $0.value.contains(name) }.map(\.key)
+                        }
                         for reference in [CompanionContentReference.file(path), .link(path)] {
                             let rawID = CompanionRawPath(reference.id)
                             if relayBox.current?.rawDetails[rawID] != nil {
@@ -946,6 +964,13 @@ struct CompanionContentLinks: View {
 
 private extension CompanionContentReference {
     var rawPathKey: CompanionRawPath { CompanionRawPath(id) }
+    /// The HTML file whose folder holds its siblings; nil for pictures, which have none.
+    var htmlDocumentPath: String? {
+        switch markdownLineTarget?.reference ?? self {
+        case .file(let path), .link(let path): path
+        case .image, .localImage: nil
+        }
+    }
 }
 
 /// One status hint replaces image and file chips while desktop rich previews are unavailable.
@@ -1320,10 +1345,8 @@ private struct CompanionContentPage: View {
         switch source {
         case .entry(let path): document = path
         case .reference(let reference):
-            switch reference.markdownLineTarget?.reference ?? reference {
-            case .file(let path), .link(let path): document = path
-            case .image, .localImage: return nil
-            }
+            guard let path = reference.htmlDocumentPath else { return nil }
+            document = path
         }
         return .init(document: document, windows: (archiveLinkRules ?? store.fileLinkRules(for: target)).windows,
                      resolve: { [store, target] in try await store.resolveLink($0, target: target) },
