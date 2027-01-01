@@ -190,6 +190,18 @@ extension CompanionHTMLThumbnailTests {
         XCTAssertEqual(state.wrappedValue.ready.count, 1)
     }
 
+    func testSelfContainedCardKeepsItsLayoutAndStillRunsNothing() async throws {
+        let release = try await CompanionHTMLWebKitTestSupport.warmUpAndHold(in: self)
+        defer { release() }
+        let source = """
+        <style>body{margin:0;background:white}canvas{display:block}div{background:rgb(0,160,60);height:600px}</style><canvas width="100" height="200"></canvas><div></div>
+        <script>document.body.style.cssText='display:none';document.documentElement.style.background='red'</script>
+        """
+        let snapshot = await CompanionHTMLThumbnail.render(path: "canvas-" + UUID().uuidString, source: source, dark: false, timeout: 15)
+        assertColor(try pixel(snapshot, y: 0.2), [255, 255, 255], "The canvas keeps its 200 points")
+        assertColor(try pixel(snapshot, y: 0.5), [0, 160, 60])
+    }
+
     func testDeclaredColorsBackOnlyPagesThatAreDark() async throws {
         let release = try await CompanionHTMLWebKitTestSupport.warmUpAndHold(in: self)
         defer { release() }

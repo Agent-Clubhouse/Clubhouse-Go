@@ -25,9 +25,11 @@ nonisolated enum CompanionHTMLPreviewPolicy {
         }.joined(separator: "; ")
     }
     /// Chat cards render without a tap, so they get no scripts at all and, at most, stylesheets the app already fetched and checked.
+    /// `script-src 'none'` and the web view's own setting refuse scripts either way. A self-contained page keeps the sandbox's
+    /// `allow-scripts` only because WebKit otherwise collapses the space of every `<canvas>`; a page with sibling files does not.
     static func thumbnailCSP(stylesheets origin: CompanionHTMLSiblingOrigin?) -> String {
         let styles = ["style-src 'unsafe-inline'", origin?.value].compactMap { $0 }.joined(separator: " ")
-        return "default-src 'none'; script-src 'none'; \(styles); img-src data: blob:; font-src data: blob:; media-src data: blob:; connect-src 'none'; frame-src 'none'; child-src 'none'; worker-src 'none'; object-src 'none'; base-uri 'none'; form-action 'none'; sandbox"
+        return "default-src 'none'; script-src 'none'; \(styles); img-src data: blob:; font-src data: blob:; media-src data: blob:; connect-src 'none'; frame-src 'none'; child-src 'none'; worker-src 'none'; object-src 'none'; base-uri 'none'; form-action 'none'; sandbox\(origin == nil ? " allow-scripts" : "")"
     }
     /// These are ordinary content rules, not a claim of OS-level denial for WebRTC.
     static func rules(documentURL: URL, siblings origin: CompanionHTMLSiblingOrigin? = nil, scope: CompanionHTMLSiblingScope = .foreground) throws -> String {

@@ -328,8 +328,8 @@ import WebKit
             }
         }
         func ping() {
-            // A chat card's sandbox refuses every script, this probe included. Its render has its own deadline.
-            guard !retired, hasCommitted, pendingProbe == nil, document.stylesheets == nil, let webView else { return }
+            // A chat card with sibling files has a sandbox that refuses every script, this probe included. Its render has its own deadline.
+            guard !retired, hasCommitted, pendingProbe == nil, document.stylesheets?.assets.isEmpty != false, let webView else { return }
             let probe = UUID(); pendingProbe = probe
             heartbeat?.cancel(); heartbeat = nil
             // Only an actual outstanding probe has a response deadline. A delayed idle

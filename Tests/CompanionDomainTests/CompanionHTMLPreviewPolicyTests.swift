@@ -333,11 +333,11 @@ struct CompanionHTMLThumbnailMetadataTests {
 
     @Test func testCardPolicyHasNoScriptsAndOnlyItsOwnStylesheets() throws {
         let origin = CompanionHTMLSiblingOrigin()
-        for (csp, styles) in [(CompanionHTMLPreviewPolicy.thumbnailCSP(stylesheets: nil), "style-src 'unsafe-inline'"),
-                              (CompanionHTMLPreviewPolicy.thumbnailCSP(stylesheets: origin), "style-src 'unsafe-inline' " + origin.value)] {
+        for (csp, styles, sandbox) in [(CompanionHTMLPreviewPolicy.thumbnailCSP(stylesheets: nil), "style-src 'unsafe-inline'", "sandbox allow-scripts"),
+                              (CompanionHTMLPreviewPolicy.thumbnailCSP(stylesheets: origin), "style-src 'unsafe-inline' " + origin.value, "sandbox")] {
             #expect(csp.components(separatedBy: "; ") == [
                 "default-src 'none'", "script-src 'none'", styles, "img-src data: blob:", "font-src data: blob:", "media-src data: blob:", "connect-src 'none'",
-                "frame-src 'none'", "child-src 'none'", "worker-src 'none'", "object-src 'none'", "base-uri 'none'", "form-action 'none'", "sandbox"])
+                "frame-src 'none'", "child-src 'none'", "worker-src 'none'", "object-src 'none'", "base-uri 'none'", "form-action 'none'", sandbox])
         }
         let data = Data(try CompanionHTMLPreviewPolicy.rules(documentURL: origin.documentURL, siblings: origin, scope: .stylesheetsOnly).utf8)
         let rules = try #require(JSONSerialization.jsonObject(with: data) as? [[String: Any]])
