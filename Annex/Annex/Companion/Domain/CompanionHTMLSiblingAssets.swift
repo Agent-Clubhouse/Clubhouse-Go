@@ -15,6 +15,27 @@ nonisolated enum CompanionHTMLSiblingLimits {
     static let readBytes = 512 * 1024 * 1024
     static let pathLength = 1024
     static let fontBytes = 4 * 1024 * 1024
+    /// A chat card loads without a tap, so it gets a few small stylesheets and little time for them.
+    static let stylesheets = 4
+    static let stylesheetBytes = 256 * 1024
+    static let stylesheetWait = Duration.seconds(3)
+}
+
+/// What a page may take from the files beside it.
+nonisolated enum CompanionHTMLSiblingScope: Equatable, Sendable {
+    /// A page the person opened.
+    case foreground
+    /// A chat card, which renders on its own as it scrolls into view.
+    case stylesheetsOnly
+
+    /// WebKit content-rule names.
+    var resourceTypes: [String] {
+        switch self {
+        case .foreground: ["image", "media", "font", "style-sheet", "script"]
+        case .stylesheetsOnly: ["style-sheet"]
+        }
+    }
+    func permits(_ type: CompanionHTMLSiblingAsset.FileType) -> Bool { self == .foreground || type == .stylesheet }
 }
 
 /// The throwaway origin of one admitted page.
@@ -299,6 +320,7 @@ struct CompanionHTMLSiblingSource {
         var task: Task<Void, Never>?
     }
     private let source: CompanionHTMLSiblingSource
+    private let scope: CompanionHTMLSiblingScope
     private let cacheLimit: Int
     private var folder: Task<CompanionHTMLSiblingFolder, any Error>?
     private var pending: [String: Pending] = [:]
@@ -317,7 +339,11 @@ struct CompanionHTMLSiblingSource {
 
     init(_ source: CompanionHTMLSiblingSource, cachedBytes: Int = CompanionHTMLSiblingLimits.cachedBytes,
          reads: Int = CompanionHTMLSiblingLimits.reads, readBytes: Int = CompanionHTMLSiblingLimits.readBytes) {
-        self.source = source; cacheLimit = cachedBytes; readsLeft = reads; bytesLeft = readBytes
+        self.source = source; scope = .foreground; cacheLimit = cachedBytes; readsLeft = reads; bytesLeft = readBytes
+    }
+    init(stylesheetsFrom source: CompanionHTMLSiblingSource) {
+        self.source = source; scope = .stylesheetsOnly; cacheLimit = CompanionHTMLSiblingLimits.stylesheetBytes
+        readsLeft = CompanionHTMLSiblingLimits.stylesheets; bytesLeft = CompanionHTMLSiblingLimits.stylesheetBytes
     }
 
     /// `completion` runs once, unless `cancel` or `retire` comes first; then never.
@@ -381,13 +407,14 @@ struct CompanionHTMLSiblingSource {
     }
 
     private func read(_ relative: String) async throws -> CompanionHTMLSiblingAsset {
-        guard let type = CompanionHTMLSiblingAsset.FileType(relative) else { throw CompanionHTMLSiblingError.refused }
+        guard let type = CompanionHTMLSiblingAsset.FileType(relative), scope.permits(type) else { throw CompanionHTMLSiblingError.refused }
         let folder = try await resolvedFolder()
         try Task.checkCancellation()
+        let sizeLimit = scope == .stylesheetsOnly ? CompanionHTMLSiblingLimits.stylesheetBytes : Int.max
         let content = try await source.read(folder.path(of: relative)) { target in
             guard case .file(let real, let name, let kind, let size) = target, folder.contains(real),
                   CompanionHTMLSiblingAsset.FileType(real) == type, CompanionHTMLSiblingAsset.FileType(name) == type,
-                  type.admits(kind: kind, size: size) else { throw CompanionHTMLSiblingError.refused }
+                  type.admits(kind: kind, size: size), (size ?? 0) <= sizeLimit else { throw CompanionHTMLSiblingError.refused }
         }
         guard CompanionHTMLSiblingAsset.FileType(content.name) == type else { throw CompanionHTMLSiblingError.refused }
         return try CompanionHTMLSiblingAsset(content)
@@ -412,7 +439,12 @@ struct CompanionHTMLSiblingSource {
 
     private func finish(_ relative: String, token: UUID, result: Result<CompanionHTMLSiblingAsset, any Error>) {
         running -= 1
-        if case .success(let asset) = result { bytesLeft -= asset.bytes.count }
+        var result = result
+        if case .success(let asset) = result {
+            // A card's total is exact; an opened page may finish the read that reaches its budget.
+            if scope == .stylesheetsOnly, asset.bytes.count > bytesLeft { result = .failure(CompanionHTMLSiblingError.limit) }
+            else { bytesLeft -= asset.bytes.count }
+        }
         if !retired, pending[relative]?.token == token, let done = pending.removeValue(forKey: relative) {
             if case .success(let asset) = result { remember(asset, for: relative) }
             for waiter in done.waiters.values { waiter(result) }
@@ -427,5 +459,40 @@ struct CompanionHTMLSiblingSource {
             cacheOrder.removeFirst()
             cachedBytes -= cache.removeValue(forKey: oldest)?.bytes.count ?? 0
         }
+    }
+}
+
+/// Stylesheets fetched and checked before a chat card renders. The card's page can only be answered from these,
+/// so nothing it contains can make the desktop read anything more.
+nonisolated struct CompanionHTMLStylesheets: Equatable, Sendable {
+    private(set) var assets: [String: CompanionHTMLSiblingAsset] = [:]
+    /// A file didn't arrive in time or the connection failed, so a later try may do better.
+    private(set) var isIncomplete = false
+
+    init() {}
+
+    @MainActor static func load(_ paths: [String], from source: CompanionHTMLSiblingSource,
+                                within limit: Duration = CompanionHTMLSiblingLimits.stylesheetWait) async -> Self {
+        let loader = CompanionHTMLSiblingLoader(stylesheetsFrom: source)
+        defer { loader.retire() }
+        var sheets = Self()
+        let wanted = Set(paths.prefix(CompanionHTMLSiblingLimits.stylesheets))
+        var waiting = wanted.count
+        for path in paths where wanted.contains(path) {
+            loader.load(path, id: UUID()) { result in
+                waiting -= 1
+                switch result {
+                case .success(let asset): sheets.assets[path] = asset
+                case .failure(let error): if !(error is CompanionHTMLSiblingError || error is CompanionLinkError) { sheets.isIncomplete = true }
+                }
+            }
+        }
+        // Polled: cancelling this task has no callback into the loader.
+        let deadline = ContinuousClock.now.advanced(by: limit)
+        while waiting > 0, !Task.isCancelled, ContinuousClock.now < deadline {
+            do { try await Task.sleep(for: .milliseconds(20)) } catch { break }
+        }
+        if waiting > 0 { sheets.isIncomplete = true }
+        return sheets
     }
 }
