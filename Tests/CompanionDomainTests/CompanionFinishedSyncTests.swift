@@ -84,6 +84,21 @@ struct CompanionFinishedMergeTests {
         #expect(merged[1].detail == "From the desktop", "No duplicate, and the desktop's entry is kept")
     }
 
+    @Test func onlyDesktopTargetsSuppressLocalCopies() {
+        let desktop = [run("same", minutesAgo: 10), run("café", minutesAgo: 3)]
+        let listed = exited("cafe\u{301}", minutesAgo: 1)
+        #expect(CompanionFinishedRuns.merged(desktop: desktop, exited: [listed], dismissed: [], now: now) == desktop)
+
+        var other = exited("same", minutesAgo: 2)
+        other.id.projectID = "elsewhere"
+        var repeated = other
+        repeated.subtitle = "Later arrival"
+        let hidden = exited("hidden", minutesAgo: 1)
+        let merged = CompanionFinishedRuns.merged(desktop: desktop, exited: [other, hidden, listed, repeated],
+                                                  dismissed: [hidden.id], now: now)
+        #expect(merged.map(\.title) == ["Later arrival", "Local same", "Mission same", "Mission café"])
+    }
+
     @Test func agentsDismissedOnThePhoneStayOut() {
         let merged = CompanionFinishedRuns.merged(desktop: [], exited: [exited("a", minutesAgo: 1)],
                                                   dismissed: [.init(hostID: "mac", projectID: "p", agentID: "a")], now: now)

@@ -68,9 +68,10 @@ enum CompanionFinishedRuns {
     /// desktop hasn't listed yet (its snapshot follows the exit). For an agent in both, the desktop's entry wins.
     /// Agents dismissed on this phone stay out.
     static func merged(desktop: [CompanionFinishedRun], exited agents: [CompanionAgent], dismissed: Set<CompanionTarget>, now: Date) -> [CompanionFinishedRun] {
-        let listed = Set(desktop.lazy.map(\.target))
         var runs = desktop
-        for agent in agents where hasFinished(agent) && !listed.contains(agent.id) && !dismissed.contains(agent.id) {
+        for agent in agents where hasFinished(agent) && !dismissed.contains(agent.id) {
+            // The desktop keeps up to 50 runs. Check only those rows, so local exits never hide each other.
+            if desktop.contains(where: { $0.target == agent.id }) { continue }
             // The desktop stamps the run when it exits; its last activity is that moment.
             let completedAt = min(agent.lastActivity ?? now, now)
             let run = CompanionFinishedRun(target: agent.id, name: agent.name, mission: agent.subtitle, exitCode: agent.exitCode,
