@@ -123,8 +123,9 @@ extension CompanionHTMLThumbnailTests {
         XCTAssertEqual(coordinator.document.csp, CompanionHTMLPreviewPolicy.thumbnailCSP(stylesheets: coordinator.document.origin))
         XCTAssertNil(coordinator.document.siblings)
         XCTAssertFalse(coordinator.retired)
-        // `extra.css` and `linked.css` may be asked for, but only the checked file has an answer.
-        XCTAssertTrue(Set(requests.asked).isSubset(of: ["document", "show.css", "extra.css", "linked.css"]), "\(requests.asked)")
+        // WebKit may ask for anything a stylesheet link names, but only the checked file has an answer. The red in every
+        // other file would show in the pixels below. Scripts, pictures, frames and media are never even asked for.
+        XCTAssertTrue(Set(requests.asked).isSubset(of: ["document", "show.css", "extra.css", "linked.css", "app.css.js"]), "\(requests.asked)")
         XCTAssertTrue(requests.asked.contains("show.css"))
         XCTAssertEqual(trap.snapshot.tcpConnections, 0)
         XCTAssertEqual(trap.snapshot.datagrams, 0)

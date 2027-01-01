@@ -158,8 +158,9 @@ struct CompanionHTMLFallbackCard: View {
             Text(metadata.hasScript ? "Interactive HTML" : "HTML")
                 .font(.system(size: 8, weight: .medium))
                 .lineLimit(1)
+                .minimumScaleFactor(0.7)
                 .foregroundStyle(ink.opacity(0.75))
-                .padding(.horizontal, 6).padding(.vertical, 3)
+                .padding(.horizontal, 5).padding(.vertical, 3)
                 .background(ink.opacity(0.12), in: .capsule)
                 .padding(.top, 8)
         }
