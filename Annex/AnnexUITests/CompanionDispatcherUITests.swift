@@ -644,7 +644,7 @@ final class CompanionDispatcherUITests: ReliableUITestCase {
         let placed = scrollIntoClearArea(caption, in: app, maxDrags: 20, travel: 0.7, file: file, line: line)
         let clear = clearTranscriptArea(in: app)
         XCTAssertTrue(placed && clear.contains(caption.frame),
-                      "Sender caption must be inside the transcript: \(caption.frame), clear \(clear)", file: file, line: line)
+                      "Sender caption must be inside the transcript: \(caption.exists ? "\(caption.frame)" : "gone"), clear \(clear)", file: file, line: line)
     }
 
     private func expandSender(_ caption: XCUIElement) {

@@ -406,7 +406,7 @@ final class CompanionPreviewSmokeTests: ReliableUITestCase {
         let fold = app.buttons.matching(identifier: "companion-activity-tool:tool-1").firstMatch
         scrollTo(fold, in: app, up: false, maxSwipes: 8)
         // Hittable can still mean under floating chrome; keep the fold clear of the header, Latest and decision tray.
-        XCTAssertTrue(scrollIntoClearArea(fold, in: app), "The fold is clear of the chrome: \(fold.frame), clear \(clearTranscriptArea(in: app))")
+        XCTAssertTrue(scrollIntoClearArea(fold, in: app), "The fold is clear of the chrome: \(fold.exists ? "\(fold.frame)" : "gone"), clear \(clearTranscriptArea(in: app))")
         XCTAssertTrue(fold.isHittable, "Read-only lookups must fold into one row")
         XCTAssertTrue(fold.label.contains("4 tool calls"), "The fold counts like the desktop: \(fold.label)")
         XCTAssertFalse(any.matching(NSPredicate(format: "label BEGINSWITH 'Ran '")).firstMatch.exists, "The old \"Ran N tools\" fold is gone")
@@ -424,7 +424,7 @@ final class CompanionPreviewSmokeTests: ReliableUITestCase {
         add(foldShot)
         // The bookmark keeps the header in place as it expands. Scroll from a safe transcript coordinate;
         // a short drag on the header itself can become a second tap and close the group.
-        XCTAssertTrue(scrollIntoClearArea(link, in: app), "The lookup link is clear of the chrome: \(link.frame), clear \(clearTranscriptArea(in: app))")
+        XCTAssertTrue(scrollIntoClearArea(link, in: app), "The lookup link is clear of the chrome: \(link.exists ? "\(link.frame)" : "gone"), clear \(clearTranscriptArea(in: app))")
         let done = app.buttons["companion-preview-done"]
         waitAndTap(link, until: done, timeout: 5, "A link inside the fold opens its preview")
         waitAndTap(done, untilGone: done, "The preview closes")

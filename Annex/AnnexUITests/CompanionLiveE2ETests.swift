@@ -117,7 +117,7 @@ final class CompanionLiveE2ETests: ReliableUITestCase {
             let end = app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: older ? low : high))
             start.press(forDuration: 0.05, thenDragTo: end)
         }
-        XCTFail("Routed caption must be inside the transcript: \(caption.frame)")
+        XCTFail("Routed caption must be inside the transcript: \(caption.exists ? "\(caption.frame)" : "gone")")
     }
 
     /// Opens Home's idle section if an earlier test left the project inactive.

@@ -561,9 +561,12 @@ class ReliableUITestCase: XCTestCase {
             }
             return unchangedSince.duration(to: .now) >= .milliseconds(500)
         }, timeout: Self.pinnedReviewReadinessBudget)
-        let frame = item.frame
-        let hittable = item.isHittable
-        let readiness = "settled=\(settled) elapsed=\(started.duration(to: .now)) frame=\(frame) hittable=\(hittable) landscape=\(landscape) label=\(item.label)"
+        // A self-dismissing menu can take the item with it. Reading a missing element's frame or label would end
+        // the test on a snapshot error before the XCTFail below says what went wrong.
+        let present = item.exists
+        let frame = present ? item.frame : .zero
+        let hittable = present && item.isHittable
+        let readiness = "settled=\(settled) elapsed=\(started.duration(to: .now)) frame=\(frame) hittable=\(hittable) landscape=\(landscape) label=\(present ? item.label : "gone")"
         print("PINNED_REVIEW_READY \(readiness)")
         let details = XCTAttachment(string: readiness)
         details.name = "Native Review readiness before ONE measured touch"; details.lifetime = .keepAlways; add(details)
