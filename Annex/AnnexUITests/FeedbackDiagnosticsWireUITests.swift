@@ -207,7 +207,7 @@ final class FeedbackDiagnosticsWireUITests: ReliableUITestCase {
         XCTAssertTrue(dictionaries(snapshot["telemetry"] ?? []).contains { attributes($0)["app.error.class"] == "timeout" }, "Ordinary consented telemetry stays independent")
     }
 
-    @MainActor func testEnrollmentChangeKeepsNotesAndImageButNewSendUsesOffAndFreshIncidentBytes() throws {
+    @MainActor func testEnrollmentChangeKeepsNotesImageAndItsIncidentAndNewSendUsesOff() throws {
         let app = launch(image: true)
         settings(app); testDraft(app)
         _ = revealComposerElement(app.descendants(matching: .any)["framebriar-attachment"], in: app)
@@ -238,15 +238,14 @@ final class FeedbackDiagnosticsWireUITests: ReliableUITestCase {
         let incidents = try XCTUnwrap(snapshot["incidents"] as? [[String: Any]])
         XCTAssertEqual(reports.count, 1, "First Send must save/send nothing; only the second deliberate Send posts")
         XCTAssertEqual((snapshot["captures"] as? [Any])?.count, 1, "Enrollment recovery uses model OFF, without provider recapture")
-        XCTAssertGreaterThanOrEqual(incidents.count, 2)
+        XCTAssertEqual(incidents.count, 1, "A kept image keeps its incident, so recovery captures no new one")
         let report = reports[0], incident = try XCTUnwrap(report["incident"] as? [String: Any])
         XCTAssertNil(report["diagnostics"])
         XCTAssertEqual(report["notes"] as? String, "Diagnostics test enrollment race")
         XCTAssertNotNil(report["media"] as? [String: Any])
         XCTAssertEqual((report["media"] as? [String: Any])?["sha256"] as? String, snapshot["initialScreenshotSHA"] as? String, "Enrollment recovery preserves the exact image")
-        XCTAssertEqual(incident["id"] as? String, incidents.last?["id"] as? String)
-        XCTAssertNotEqual(incident["id"] as? String, incidents.first?["id"] as? String)
-        XCTAssertNotEqual(try canonical(incident["traces"]!), try canonical(incidents.first!["traces"]!))
+        XCTAssertEqual(incident["id"] as? String, incidents.first?["id"] as? String)
+        XCTAssertEqual(try canonical(incident["traces"]!), try canonical(incidents.first!["traces"]!))
         XCTAssertNotNil(UUID(uuidString: try XCTUnwrap(report["id"] as? String)))
 
         settings(app); testDraft(app) // A fresh explicit confirmation is needed to grant ON again.
