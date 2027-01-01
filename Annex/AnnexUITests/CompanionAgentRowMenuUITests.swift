@@ -86,6 +86,9 @@ import XCTest
     private func openMenuWithOneVisibleRowPress(_ row: XCUIElement, in app: XCUIApplication, shows item: XCUIElement,
                                               file: StaticString = #filePath, line: UInt = #line) {
         let appFrame = app.frame
+        // Read the row's name once while it is on screen. Reading it again after it has left the hierarchy
+        // (after a context menu lifts it, say) throws, and hides the assertion below behind a snapshot error (#1427).
+        let rowName = row.identifier
         let navBar = app.navigationBars["Clubhouse"]
         let tabBar = app.tabBars.firstMatch
         for step in 0...8 {
@@ -97,7 +100,7 @@ import XCTest
             lastGeometry = "step=\(step) row=\(frame) content=\(viewport)"
             if frame.height > viewport.height {
                 let geometry = "\(lastGeometry) hittable=\(row.isHittable)"
-                captureFailure(app, "Home row position \(step) — \(row.identifier)", geometry: geometry)
+                captureFailure(app, "Home row position \(step) — \(rowName)", geometry: geometry)
                 XCTFail("The full row must fit before a long-press: " + geometry, file: file, line: line)
                 return
             }
@@ -109,7 +112,7 @@ import XCTest
                 XCTAssertFalse(navFrame.contains(centre), file: file, line: line)
                 row.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5)).press(forDuration: 1.2)
                 if !item.waitForExistence(timeout: 5) {
-                    captureFailure(app, "Home row menu missing — \(row.identifier)", geometry: lastGeometry)
+                    captureFailure(app, "Home row menu missing — \(rowName)", geometry: lastGeometry)
                     XCTFail("One visible-row long-press must reveal its actual native menu", file: file, line: line)
                 }
                 return
@@ -123,7 +126,7 @@ import XCTest
             start.press(forDuration: 0.05, thenDragTo: start.withOffset(CGVector(dx: 0, dy: upwards ? -distance : distance)),
                         withVelocity: .slow, thenHoldForDuration: 0.2)
         }
-        captureFailure(app, "Home row not revealed — \(row.identifier)", geometry: "row=\(row.frame)")
+        captureFailure(app, "Home row not revealed — \(rowName)", geometry: "row=\(row.exists ? "\(row.frame)" : "gone")")
         XCTFail("Home did not fully reveal the row within eight slow drags; no long-press was sent", file: file, line: line)
     }
 
