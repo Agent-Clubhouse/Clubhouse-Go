@@ -1086,9 +1086,21 @@ struct CompanionConversation: Equatable, Sendable {
     var isLoaded = false
     var error: String?
     var hasEarlierMessages = false
+    /// Where the next older page ends. Nil with `hasEarlierMessages` means the desktop can't page back from here.
+    var nextBeforeSequence: Int64?
+    /// The older page being read. A reload or another session drops it, and with it that page's answer.
+    var earlierLoad: UUID?
+    var earlierError: String?
+    /// The rows older pages added, and the ones they completed, each with the live sequence when its page joined. An event
+    /// up to that sequence was published without the page, though it can arrive after it.
+    var earlierRows: [String: Int] = [:], completedRows: [String: Int] = [:]
     var lastSequence: Int?
     var requiresResync = false
     var sessionID: String?
+    /// Past this many items the chat stops growing upwards, and the archive has the rest.
+    nonisolated static let maximumInlineItems = 2_000
+    nonisolated var isLoadingEarlier: Bool { earlierLoad != nil }
+    var hasRoomForEarlier: Bool { items.count < Self.maximumInlineItems }
     // Both ends preserve the existing first-match delta / last-match assistant-upsert semantics.
     // This is derived value storage; immutable public snapshots retain their own array and index.
     private var messageIndices: [String: (first: Int, last: Int)] = [:]
@@ -1097,10 +1109,12 @@ struct CompanionConversation: Equatable, Sendable {
 
     init(itemsRevision: UUID = UUID(), historyRevision: UUID = UUID(), items: [CompanionTimelineItem] = [],
          isLoading: Bool = false, isLoaded: Bool = false, error: String? = nil,
-         hasEarlierMessages: Bool = false, lastSequence: Int? = nil, requiresResync: Bool = false, sessionID: String? = nil) {
+         hasEarlierMessages: Bool = false, nextBeforeSequence: Int64? = nil, lastSequence: Int? = nil,
+         requiresResync: Bool = false, sessionID: String? = nil) {
         self.itemsRevision = itemsRevision; self.historyRevision = historyRevision; self.items = items
         self.isLoading = isLoading; self.isLoaded = isLoaded; self.error = error
-        self.hasEarlierMessages = hasEarlierMessages; self.lastSequence = lastSequence
+        self.hasEarlierMessages = hasEarlierMessages; self.nextBeforeSequence = nextBeforeSequence
+        self.lastSequence = lastSequence
         self.requiresResync = requiresResync; self.sessionID = sessionID
         rebuildMessageIndices()
     }
@@ -1142,6 +1156,12 @@ struct CompanionConversation: Equatable, Sendable {
             items.append(.tool(tool))
             toolIndices[tool.id] = (index, index)
         }
+    }
+
+    /// An update to one row from before an older page completed it. The row already has what this says.
+    func predatesCompletion(ofRow id: String, _ sequence: Int?) -> Bool {
+        guard let sequence, let completedAt = completedRows[id] else { return false }
+        return sequence <= completedAt
     }
 
     /// Every message with this id, without reading unrelated history.
@@ -1202,9 +1222,29 @@ struct CompanionConversation: Equatable, Sendable {
             messageIndices[message.id] = (index, index)
         }
     }
+    /// A whole timeline published before an older page joined, with what that page added and completed.
+    func keepingEarlier(_ incoming: [CompanionTimelineItem], sequence: Int) -> [CompanionTimelineItem] {
+        let added = earlierRows.filter { sequence <= $0.value }, completed = completedRows.filter { sequence <= $0.value }
+        guard !added.isEmpty || !completed.isEmpty else { return incoming }
+        let ids = Set(incoming.map(\.id))
+        var shown: [String: CompanionTimelineItem] = [:], earlier: [CompanionTimelineItem] = []
+        for item in items {
+            if completed[item.id] != nil { shown[item.id] = item }
+            if added[item.id] != nil, !ids.contains(item.id) { earlier.append(item) }
+        }
+        return earlier + incoming.map { item in
+            guard let whole = shown[item.id] else { return item }
+            // Text only grows, so a copy at least as long isn't from before the page.
+            if case .message(let new) = item, case .message(let old) = whole, new.text.utf8.count >= old.text.utf8.count { return item }
+            return whole
+        }
+    }
+
     static func == (lhs: Self, rhs: Self) -> Bool {
         lhs.items == rhs.items && lhs.isLoading == rhs.isLoading && lhs.isLoaded == rhs.isLoaded
             && lhs.error == rhs.error && lhs.hasEarlierMessages == rhs.hasEarlierMessages
+            && lhs.nextBeforeSequence == rhs.nextBeforeSequence && lhs.earlierLoad == rhs.earlierLoad
+            && lhs.earlierError == rhs.earlierError
             && lhs.lastSequence == rhs.lastSequence && lhs.requiresResync == rhs.requiresResync && lhs.sessionID == rhs.sessionID
     }
 
@@ -1213,6 +1253,8 @@ struct CompanionConversation: Equatable, Sendable {
 struct CompanionHistory: Sendable {
     var items: [CompanionTimelineItem]
     var hasEarlierMessages = false
+    /// Where the next older page ends, when the desktop can page back from this one.
+    var nextBeforeSequence: Int64? = nil
     var lastSequence: Int?
     var sessionID: String?
     /// This chat snapshot's strict `contentAnyPath` hint; conservative defaults on omission.
@@ -1220,6 +1262,18 @@ struct CompanionHistory: Sendable {
     /// What the agent can do now that its chat is read (such as Wake), as the next hosts update will also say.
     /// The store applies it at once, so an action right after loading doesn't depend on when that update lands.
     var capabilities: CompanionCapabilities?
+}
+
+/// One older page, as it joins the chat on screen.
+struct CompanionEarlierHistory: Sendable {
+    /// Rows to put in front, oldest first.
+    var items: [CompanionTimelineItem]
+    /// Rows already on screen that began on this page, now whole.
+    var completed: [CompanionTimelineItem] = []
+    var hasEarlierMessages = false
+    var nextBeforeSequence: Int64?
+    /// The chat's live sequence as the page joined it.
+    var lastSequence: Int?
 }
 
 /// A page loaded under one pairing must never submit a worksheet write to its replacement.
@@ -1356,6 +1410,10 @@ enum CompanionAttachmentError: Error, LocalizedError, Equatable, Sendable {
     func agentArtifact(_ request: AnnexAgentArtifact.Request, scope: CompanionAgentArtifactScope) async throws -> AnnexAgentArtifact.Reply
     func events() -> AsyncStream<CompanionEvent>
     func history(for target: CompanionTarget) async throws -> CompanionHistory
+    /// The page of a chat just before `before`. `whenReady` runs once it's read and before it joins the chat, so a
+    /// reader can finish scrolling first; if it throws, the page is dropped.
+    func earlierHistory(for target: CompanionTarget, sessionID: String, before: Int64,
+                        whenReady: @MainActor () async throws -> Void) async throws -> CompanionEarlierHistory
     func agentBuffer(for target: CompanionTarget) async throws -> AnnexAgentBuffer
     func sessions(for target: CompanionTarget) async throws -> [CompanionSessionSummary]
     func archive(for target: CompanionTarget, sessionID: String) throws -> any CompanionArchiveReading
@@ -1443,6 +1501,10 @@ enum CompanionAttachmentError: Error, LocalizedError, Equatable, Sendable {
 }
 
 @MainActor extension CompanionService {
+    func earlierHistory(for target: CompanionTarget, sessionID: String, before: Int64,
+                        whenReady: @MainActor () async throws -> Void) async throws -> CompanionEarlierHistory {
+        throw CompanionServiceError.unavailable("Earlier messages are in the archive.")
+    }
     func agentArtifactScope(for target: CompanionTarget) -> CompanionAgentArtifactScope? { nil }
     func agentArtifact(_ request: AnnexAgentArtifact.Request, scope: CompanionAgentArtifactScope) async throws -> AnnexAgentArtifact.Reply {
         throw AnnexTransportError.unsupportedCapability("agentArtifacts")

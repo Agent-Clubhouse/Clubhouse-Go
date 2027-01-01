@@ -235,6 +235,433 @@ import Testing
         #expect(await chatRoutes(h).last?.afterSeq == 3)
     }
 
+    // MARK: Earlier pages
+
+    private static func page(_ sequences: ClosedRange<Int64>, next: Int64?, truncated: Bool? = nil, session: String = "s1",
+                             extra: [AnnexJSON] = []) -> AnnexJSON {
+        answer(sequences, last: max(303, sequences.upperBound), delta: false, truncated: truncated ?? (next != nil), session: session,
+               fields: ["nextBeforeSeq": next.map { .integer($0) } ?? .null, "events": .array(extra + sequences.map { said($0, session: session) })])
+    }
+    /// A chat opened on 301...303, with more before it.
+    private func opened(next: Int64? = 301) async throws -> H {
+        let h = try await start()
+        await h.transport.enqueueRead("chatHistory", Self.page(301...303, next: next, truncated: true), etag: "v1")
+        await h.store.load(h.target, force: true)
+        return h
+    }
+    private func earlier(_ h: H, _ page: AnnexJSON) async {
+        await h.transport.setRead("chatHistory", page)
+        await h.store.loadEarlier(for: h.target)
+    }
+    private func chat(_ h: H) -> CompanionConversation { h.store.conversation(for: h.target) }
+
+    @Test func earlierPagesWalkBackToTheStartAndLeaveTheLiveChatAlone() async throws {
+        let h = try await opened(); defer { h.stop() }
+        #expect(chat(h).nextBeforeSequence == 301 && chat(h).hasEarlierMessages)
+        #expect(h.store.conversationChrome(for: h.target).canLoadEarlierInline)
+        let revision = chat(h).historyRevision
+        await earlier(h, Self.page(201...300, next: 201))
+        await h.transport.emit(.message(Self.live(401, host: 101)))
+        try await h.waitUntil { ids(chat(h).items).contains("message:m401") }
+        await earlier(h, Self.page(101...200, next: 101))
+        #expect(chat(h).nextBeforeSequence == 101 && chat(h).hasEarlierMessages)
+        await earlier(h, Self.page(1...100, next: nil))
+        #expect(ids(chat(h).items) == messages(1...303) + ["message:m401"])
+        #expect(chat(h).nextBeforeSequence == nil && !chat(h).hasEarlierMessages && !chat(h).isLoadingEarlier && chat(h).earlierError == nil)
+        #expect(chat(h).lastSequence == 401)
+        #expect(chat(h).historyRevision == revision, "A new revision would restore the reading position as if the chat had just opened")
+        let routes = await chatRoutes(h)
+        #expect(routes.map(\.beforeSeq) == [nil, 301, 201, 101])
+        #expect(routes.dropFirst().allSatisfy { $0.sessionID == "s1" && $0.limit == CompanionChatBase.earlierLimit })
+        await h.store.loadEarlier(for: h.target)
+        #expect(await chatRoutes(h).count == 4, "There's nothing before the start")
+    }
+
+    @Test func catchingUpKeepsEarlierPagesAndTheirCursor() async throws {
+        let h = try await opened(); defer { h.stop() }
+        await earlier(h, Self.page(201...300, next: 201))
+        await h.transport.enqueueRead("chatTail", nil, etag: "v1")
+        await h.store.load(h.target, force: true)
+        #expect(ids(chat(h).items) == messages(201...303) && chat(h).nextBeforeSequence == 201 && chat(h).hasEarlierMessages)
+        #expect(await h.transport.validators.last == .some("v1"), "An older page doesn't change what the desktop compares")
+        await h.transport.enqueueRead("chatTail", Self.answer(304...305, last: 305, delta: true, after: 303), etag: "v2")
+        await h.store.load(h.target, force: true)
+        #expect(ids(chat(h).items) == messages(201...305) && chat(h).nextBeforeSequence == 201 && chat(h).hasEarlierMessages)
+        // A reply in place of the tail is the whole chat now.
+        await h.transport.enqueueRead("chatTail", Self.page(501...502, next: 501, session: "s2"))
+        await h.store.load(h.target, force: true)
+        #expect(ids(chat(h).items) == messages(501...502) && chat(h).nextBeforeSequence == 501 && chat(h).sessionID == "s2")
+    }
+
+    /// Catching up after missed events starts from the transcript before the break, which needs the older page too.
+    @Test func anEarlierPageSurvivesABreakInTheEvents() async throws {
+        let h = try await opened(); defer { h.stop() }
+        try await h.refreshCatalog()
+        await h.transport.emit(.message(Self.snapshot(200)))
+        await h.transport.emit(.message(Self.live(305, host: 201)))
+        try await h.waitUntil { ids(chat(h).items).contains("message:m305") }
+        await earlier(h, Self.page(201...300, next: 201))
+        #expect(ids(chat(h).items) == messages(201...303) + ["message:m305"])
+        await h.transport.enqueueRead("chatTail", Self.answer(304...305, last: 305, delta: true, after: 303))
+        await h.store.load(h.target, force: true)
+        #expect(ids(chat(h).items) == messages(201...305) && chat(h).nextBeforeSequence == 201)
+    }
+
+    @Test(arguments: [301, 302, 0, -4] as [Int64]) func aCursorThatDoesntMoveBackEndsPaging(next: Int64) async throws {
+        let h = try await opened(); defer { h.stop() }
+        await earlier(h, Self.page(201...300, next: next, truncated: true))
+        #expect(ids(chat(h).items) == messages(201...303))
+        #expect(chat(h).nextBeforeSequence == nil && chat(h).hasEarlierMessages, "The archive still has the rest")
+        #expect(!h.store.conversationChrome(for: h.target).canLoadEarlierInline)
+        await h.store.loadEarlier(for: h.target)
+        #expect(await chatRoutes(h).count == 2)
+    }
+
+    @Test func anOlderDesktopWithoutACursorLeavesTheArchive() async throws {
+        let h = try await opened(next: nil); defer { h.stop() }
+        #expect(chat(h).hasEarlierMessages && chat(h).nextBeforeSequence == nil)
+        #expect(!h.store.conversationChrome(for: h.target).canLoadEarlierInline)
+        await h.store.loadEarlier(for: h.target)
+        #expect(await chatRoutes(h).count == 1)
+    }
+
+    @Test func aFailedEarlierPageCanBeTriedAgain() async throws {
+        let h = try await opened(); defer { h.stop() }
+        await h.transport.failNextRead("chatHistory", .rejected(status: 500, code: "x", message: "The computer is busy."))
+        await h.store.loadEarlier(for: h.target)
+        #expect(chat(h).earlierError?.isEmpty == false && !chat(h).isLoadingEarlier && chat(h).nextBeforeSequence == 301)
+        #expect(chat(h).error == nil && !chat(h).requiresResync, "The chat itself is fine")
+        #expect(!h.store.conversationChrome(for: h.target).canLoadEarlierInline, "Scrolling doesn't repeat a failure")
+        await earlier(h, Self.page(201...300, next: 201))
+        #expect(ids(chat(h).items) == messages(201...303) && chat(h).earlierError == nil)
+    }
+
+    @Test(arguments: ["unchanged", "session"]) func anEarlierPageOvertakenByAReloadIsDropped(reload: String) async throws {
+        let h = try await opened(); defer { h.stop() }
+        await h.transport.holdNextRead("chatHistory", returning: Self.page(201...300, next: 201))
+        let reading = Task { await h.store.loadEarlier(for: h.target) }
+        try await h.waitUntil { await h.transport.isReadPaused("chatHistory") }
+        #expect(chat(h).isLoadingEarlier)
+        await h.store.loadEarlier(for: h.target)
+        #expect(await chatRoutes(h).count == 2, "One at a time")
+        await h.transport.enqueueRead("chatTail", reload == "session" ? Self.page(501...502, next: 501, session: "s2") : nil)
+        await h.store.load(h.target, force: true)
+        await h.transport.resumeRead("chatHistory")
+        await reading.value
+        #expect(ids(chat(h).items) == (reload == "session" ? messages(501...502) : messages(301...303)))
+        #expect(!chat(h).isLoadingEarlier && chat(h).earlierError == nil)
+        #expect(chat(h).nextBeforeSequence == (reload == "session" ? 501 : 301))
+    }
+
+    /// A page waits for the reader's scroll to end. Until then neither the store nor live updates may show it.
+    @Test func aPageWaitsForTheReaderAndThenJoinsInOneUpdate() async throws {
+        let h = try await opened(); defer { h.stop() }
+        await h.transport.setRead("chatHistory", Self.page(201...300, next: 201))
+        var waiting: CheckedContinuation<Void, Never>?
+        var rowsBefore: [Int] = []
+        let reading = Task {
+            await h.store.loadEarlier(for: h.target, whenReady: { await withCheckedContinuation { waiting = $0 } },
+                                      joined: { rowsBefore.append($0.count) })
+        }
+        try await h.waitUntil { waiting != nil }
+        // `notice` events publish the whole timeline rather than one row.
+        await h.transport.emit(.message(.init(type: "chat:event", payload: .object(["agentId": .string("agent"),
+            "event": H.chatEvent("s1", sequence: 401, type: "notice", data: ["message": .string("Still going")])]), seq: 101)))
+        try await h.waitUntil { chat(h).items.count == 4 }
+        #expect(rowsBefore.isEmpty && chat(h).isLoadingEarlier)
+        waiting?.resume()
+        await reading.value
+        #expect(rowsBefore == [4])
+        #expect(ids(chat(h).items).prefix(103) == messages(201...303)[...] && chat(h).items.count == 104)
+    }
+
+    /// The service can have published a timeline just before the page joined, and the store hears of it just after.
+    @Test func aTimelineFromBeforeThePageDoesntTakeItBack() async throws {
+        let h = try await opened(); defer { h.stop() }
+        let before = chat(h)
+        await earlier(h, Self.page(201...300, next: 201))
+        let revision = chat(h).historyRevision
+        var items = before.items
+        items.append(.notice(id: "late", text: "Published before the page"))
+        h.store.apply(.timeline(h.target, items: items, sequence: 303, reset: false, sessionID: "s1"))
+        #expect(Array(ids(chat(h).items).dropLast()) == messages(201...303) && chat(h).items.last == items.last)
+        #expect(chat(h).historyRevision == revision)
+        h.store.apply(.timeline(h.target, items: before.items, sequence: 304, reset: false, sessionID: "s1"))
+        #expect(ids(chat(h).items) == messages(301...303), "A later one is the chat as it stands")
+    }
+
+    /// Usage reports and tool calls can fill a page, and a reader who asked for messages shouldn't stop on one.
+    @Test func aPageWithNothingToReadLeadsOnToTheNext() async throws {
+        let h = try await opened(); defer { h.stop() }
+        let usage = (201...300).map { H.chatEvent("s1", sequence: $0, type: "usage", data: [:]) }
+        await h.transport.holdNextRead("chatHistory", returning: Self.answer(nil, last: 400, delta: false, truncated: true,
+            fields: ["nextBeforeSeq": .integer(201), "events": .array(usage)]))
+        await h.transport.setRead("chatHistory", Self.page(101...200, next: 101))
+        let reading = Task { await h.store.loadEarlier(for: h.target) }
+        try await h.waitUntil { await h.transport.isReadPaused("chatHistory") }
+        await h.transport.resumeRead("chatHistory")
+        await reading.value
+        #expect(ids(chat(h).items) == messages(101...200) + messages(301...303))
+        #expect(await chatRoutes(h).map(\.beforeSeq) == [nil, 301, 201])
+    }
+
+    @Test func aChatStopsGrowingAtItsLimitAndLeavesTheArchive() async throws {
+        let h = try await opened(); defer { h.stop() }
+        let limit = CompanionConversation.maximumInlineItems
+        h.store.apply(.timeline(h.target, items: (1...limit - 1).map { .notice(id: "n\($0)", text: "Notice") }, sequence: 350, reset: false, sessionID: "s1"))
+        #expect(h.store.conversationChrome(for: h.target).canLoadEarlierInline)
+        await earlier(h, Self.page(201...300, next: 201))
+        #expect(chat(h).items.count == limit + 99 && chat(h).hasEarlierMessages && chat(h).nextBeforeSequence == 201)
+        #expect(!h.store.conversationChrome(for: h.target).canLoadEarlierInline)
+        await h.store.loadEarlier(for: h.target)
+        #expect(await chatRoutes(h).count == 2)
+    }
+
+    /// Another session's pages, or its failure, would otherwise join or show in this one.
+    @Test(arguments: ["loading", "failed"], [true, false]) func aNewSessionStartsWithoutTheLastOnesPages(during: String, reset: Bool) async throws {
+        let h = try await opened(); defer { h.stop() }
+        await earlier(h, Self.page(201...300, next: 201))
+        var reading: Task<Void, Never>?
+        if during == "loading" {
+            await h.transport.holdNextRead("chatHistory", returning: Self.page(101...200, next: 101))
+            reading = Task { await h.store.loadEarlier(for: h.target) }
+            try await h.waitUntil { await h.transport.isReadPaused("chatHistory") }
+        } else {
+            await h.transport.failNextRead("chatHistory", .rejected(status: 500, code: "x", message: "The computer is busy."))
+            await h.store.loadEarlier(for: h.target)
+            #expect(chat(h).earlierError != nil)
+        }
+        let fresh: [CompanionTimelineItem] = [.message(.init(id: "new", role: .assistant, text: "Hello", isStreaming: true))]
+        h.store.apply(.timeline(h.target, items: fresh, sequence: 304, reset: reset, sessionID: "s2"))
+        func startsClean() -> Bool {
+            let chat = chat(h)
+            return chat.items == fresh && !chat.hasEarlierMessages && chat.nextBeforeSequence == nil && !chat.isLoadingEarlier
+                && chat.earlierError == nil && chat.earlierRows.isEmpty && chat.completedRows.isEmpty
+        }
+        #expect(startsClean())
+        await h.transport.resumeRead("chatHistory")
+        await reading?.value
+        #expect(startsClean())
+    }
+
+    /// The reader's place is held until a page's rows are laid out, so a page without any mustn't start that wait.
+    @Test func aPageThatChangesNoRowsOnlyMovesTheCursor() async throws {
+        let h = try await opened(); defer { h.stop() }
+        let before = chat(h)
+        var joins = 0
+        await h.transport.setRead("chatHistory", Self.answer(nil, last: 303, delta: false, truncated: false, fields: [
+            "events": .array([H.chatEvent("s1", sequence: 300, type: "usage", data: [:])])]))
+        await h.store.loadEarlier(for: h.target, joined: { _ in joins += 1 })
+        #expect(joins == 0 && chat(h).itemsRevision == before.itemsRevision && chat(h).historyRevision == before.historyRevision)
+        #expect(chat(h).nextBeforeSequence == nil && !chat(h).hasEarlierMessages && !chat(h).isLoadingEarlier)
+    }
+
+    @Test func aFailureAtTheLimitLeavesTheArchiveNotARetry() async throws {
+        let h = try await opened(); defer { h.stop() }
+        func chrome() -> CompanionConversationChrome { h.store.conversationChrome(for: h.target) }
+        await h.transport.failNextRead("chatHistory", .rejected(status: 500, code: "x", message: "The computer is busy."))
+        await h.store.loadEarlier(for: h.target)
+        #expect(chrome().canRetryEarlier)
+        let limit = CompanionConversation.maximumInlineItems
+        h.store.apply(.timeline(h.target, items: (1...limit).map { .notice(id: "n\($0)", text: "Notice") }, sequence: 350, reset: false, sessionID: "s1"))
+        #expect(chrome().earlierError != nil && chrome().hasEarlierMessages)
+        #expect(!chrome().canRetryEarlier && !chrome().canLoadEarlierInline)
+    }
+
+    /// Leaving the chat cancels the read, and nothing is left loading for whatever shows the chat next.
+    @Test func aCancelledReadDropsItsPageWithoutAnError() async throws {
+        let h = try await opened(); defer { h.stop() }
+        await h.transport.holdNextRead("chatHistory", returning: Self.page(201...300, next: 201))
+        let reading = Task { await h.store.loadEarlier(for: h.target) }
+        try await h.waitUntil { await h.transport.isReadPaused("chatHistory") }
+        reading.cancel()
+        await h.transport.resumeRead("chatHistory")
+        await reading.value
+        #expect(ids(chat(h).items) == messages(301...303) && !chat(h).isLoadingEarlier && chat(h).earlierError == nil)
+        await earlier(h, Self.page(201...300, next: 201))
+        #expect(ids(chat(h).items) == messages(201...303))
+    }
+
+    @Test(arguments: ["resync", "disconnect"]) func losingTheConnectionEndsAnEarlierRead(by loss: String) async throws {
+        let h = try await opened(); defer { h.stop() }
+        await h.transport.holdNextRead("chatHistory", returning: Self.page(201...300, next: 201))
+        let reading = Task { await h.store.loadEarlier(for: h.target) }
+        try await h.waitUntil { await h.transport.isReadPaused("chatHistory") }
+        #expect(chat(h).isLoadingEarlier)
+        if loss == "resync" { h.store.apply(.resyncRequired(hostID: h.target.hostID)) }
+        else {
+            var hosts = h.store.hosts
+            for index in hosts.indices { hosts[index].connection = .offline }
+            h.store.apply(.hosts(hosts))
+        }
+        #expect(!chat(h).isLoadingEarlier, "Nothing keeps saying it's loading")
+        await h.transport.resumeRead("chatHistory")
+        await reading.value
+        #expect(ids(chat(h).items) == messages(301...303) && chat(h).earlierError == nil)
+    }
+
+    @Test func anAnswerForAChatThatMovedOnIsDroppedNotReported() async throws {
+        let h = try await opened(); defer { h.stop() }
+        await h.transport.holdNextRead("chatHistory", returning: Self.page(501...502, next: 501, session: "s2"))
+        let reading = Task { try await h.service.earlierHistory(for: h.target, sessionID: "s1", before: 301, whenReady: {}) }
+        try await h.waitUntil { await h.transport.isReadPaused("chatHistory") }
+        await h.transport.enqueueRead("chatTail", Self.page(501...502, next: 501, session: "s2"))
+        await h.store.load(h.target, force: true)
+        await h.transport.resumeRead("chatHistory")
+        await #expect(throws: CancellationError.self) { try await reading.value }
+    }
+
+    /// An event published before the page can't put back a row that was already gone.
+    @Test func aTimelineFromBeforeThePageDoesntBringBackARemovedRow() async throws {
+        let h = try await opened(); defer { h.stop() }
+        let before = chat(h).items
+        await earlier(h, Self.page(201...300, next: 201))
+        h.store.apply(.timeline(h.target, items: Array(before.dropFirst()), sequence: 303, reset: false, sessionID: "s1"))
+        #expect(ids(chat(h).items) == messages(201...300) + messages(302...303))
+    }
+
+    /// The service had sent these before the page gave the reply its beginning, and the store hears of them after.
+    @Test(arguments: ["timeline", "upsert", "delta"]) func anEventFromBeforeThePageLeavesACompletedReplyWhole(late: String) async throws {
+        let h = try await start(); defer { h.stop() }
+        func chunk(_ sequence: Int64, _ text: String) -> AnnexJSON { Self.event(sequence, "agent_message_chunk", Self.strings(["messageId": "live", "text": text])) }
+        await h.transport.enqueueRead("chatHistory", Self.answer(nil, last: 302, delta: false, truncated: true, fields: [
+            "state": .string("running"), "nextBeforeSeq": .integer(302), "events": .array([chunk(302, "two ")])]))
+        await h.store.load(h.target, force: true)
+        let cut = chat(h).items
+        // The page joins a transcript that's an event ahead of the store.
+        var page = CompanionEarlierHistory(items: [.notice(id: "older", text: "Older")], hasEarlierMessages: false, lastSequence: 303)
+        page.completed = [.message(.init(id: "live", role: .assistant, text: "one two three ", isStreaming: true))]
+        h.store.joinEarlier(page, to: h.target, joined: { _ in })
+        switch late {
+        case "timeline": h.store.apply(.timeline(h.target, items: cut, sequence: 302, reset: false, sessionID: "s1"))
+        case "upsert": h.store.apply(.upsert(h.target, cut[0], sequence: 303))
+        default: h.store.apply(.textDelta(h.target, messageID: "live", text: "three ", sequence: 303))
+        }
+        #expect(ids(chat(h).items) == [page.items[0].id, "message:live"])
+        #expect(chat(h).lastMessage(withID: "live")?.text == "one two three ")
+        h.store.apply(.textDelta(h.target, messageID: "live", text: "four", sequence: 304))
+        #expect(chat(h).lastMessage(withID: "live")?.text == "one two three four", "What follows still arrives")
+    }
+
+    /// A read that's behind the live chat keeps the chat as it stands, and its cursor says nothing of where that begins.
+    @Test func aStaleReadDoesntLendItsCursorToTheChatItKept() async throws {
+        let h = try await start(delta: false); defer { h.stop() }
+        await h.transport.setRead("chat", Self.page(301...303, next: 301))
+        await h.store.load(h.target, force: true)
+        await earlier(h, Self.page(201...300, next: 201))
+        await h.transport.emit(.message(Self.live(401, host: 101)))
+        try await h.waitUntil { ids(chat(h).items).contains("message:m401") }
+        await h.transport.setRead("chat", Self.page(302...304, next: 302))
+        await h.store.load(h.target, force: true)
+        #expect(ids(chat(h).items) == messages(201...303) + ["message:m401"])
+        #expect(chat(h).nextBeforeSequence == nil && chat(h).hasEarlierMessages)
+    }
+
+    // MARK: Where two pages meet
+
+    private static func event(_ sequence: Int64, _ type: String, _ data: [String: AnnexJSON] = [:]) -> AnnexJSON {
+        H.chatEvent("s1", sequence: sequence, type: type, data: data)
+    }
+    private static func strings(_ values: [String: String]) -> [String: AnnexJSON] { values.mapValues { .string($0) } }
+    private static func user(_ sequence: Int64, _ id: String, _ text: String, with other: String? = nil) -> AnnexJSON {
+        event(sequence, "user_message", ["messageId": .string(id), "delivery": .string("queued"), "queuedWith": other.map { .string($0) } ?? .null,
+                                         "content": .array([.object(strings(["type": "text", "text": text]))])])
+    }
+    private static func queue(_ sequence: Int64, _ queued: [String], _ id: String, _ status: String) -> AnnexJSON {
+        event(sequence, "queue_state", ["queuedMessageIds": .array(queued.map { .string($0) }),
+            "transition": .object(["messageIds": .array([.string(id)]), "status": .string(status)])])
+    }
+    private static func snapshot(of events: [AnnexJSON]) -> AnnexJSON {
+        .object(["sessionId": .string("s1"), "state": .string("idle"), "events": .array(events), "queueStateSeq": .integer(0), "queuedMessageIds": .array([])])
+    }
+
+    /// However the history is cut, every row ends as one whole replay leaves it.
+    @Test func everyPageBoundaryGivesTheSameRows() async throws {
+        let events: [AnnexJSON] = [
+            Self.event(1, "turn_started"),
+            Self.event(2, "agent_message_chunk", Self.strings(["messageId": "whole", "text": "Hel"])),
+            Self.event(3, "agent_message_chunk", Self.strings(["messageId": "whole", "text": "lo"])),
+            Self.event(4, "agent_message", Self.strings(["messageId": "whole", "text": "Hello."])),
+            Self.event(5, "tool_call", ["toolCallId": .string("t"), "title": .string("Build"), "kind": .string("execute"), "status": .string("in_progress"),
+                                        "rawInput": .object(["command": .string("make")]), "locations": .array([.object(["path": .string("/a")])])]),
+            Self.event(6, "tool_call_update", ["toolCallId": .string("t"), "contentMode": .string("append"),
+                                               "content": .array([.object(Self.strings(["type": "text", "text": "one "]))])]),
+            Self.event(7, "tool_call_update", ["toolCallId": .string("t"), "contentMode": .string("append"),
+                                               "content": .array([.object(Self.strings(["type": "text", "text": "two"]))])]),
+            Self.event(8, "tool_call_update", ["toolCallId": .string("t"), "status": .string("completed")]),
+            Self.event(9, "permission_request", Self.strings(["requestId": "p", "title": "Run it"])),
+            Self.event(10, "permission_resolved", Self.strings(["requestId": "p", "decision": "allow"])),
+            Self.event(11, "question", ["requestId": .string("q"), "questions": .array([.object(Self.strings(["id": "a", "prompt": "Which?"]))])]),
+            Self.event(12, "question_resolved", Self.strings(["requestId": "q"])),
+            Self.user(13, "sent", "First"),
+            Self.queue(14, ["sent"], "sent", "queued"),
+            Self.user(15, "joined", "Second", with: "sent"),
+            Self.queue(16, [], "sent", "dispatching"),
+            Self.queue(17, [], "sent", "delivered"),
+            Self.user(18, "gone", "Never mind"),
+            Self.queue(19, ["gone"], "gone", "queued"),
+            Self.queue(20, [], "gone", "removed"),
+            Self.event(21, "agent_message_chunk", Self.strings(["messageId": "cut", "text": "No final "])),
+            Self.event(22, "agent_message_chunk", Self.strings(["messageId": "cut", "text": "text"])),
+            Self.event(23, "turn_ended"),
+        ]
+        let whole = await CompanionChatProjector.replaying(Self.snapshot(of: events))
+        #expect(ids(whole.items) == ["message:whole", "tool:t", "approval:p", "question:q", "message:sent", "message:cut"])
+        for cut in 1..<events.count {
+            var paged = await CompanionChatProjector.replaying(Self.snapshot(of: Array(events[cut...])))
+            let mark = CompanionChatBase.Mark(paged)
+            let older = await CompanionChatProjector.replayingEarlier(Self.snapshot(of: Array(events[..<cut])), sessionID: "s1", before: Int64(cut + 1))
+            _ = paged.prepend(older)
+            #expect(paged.items == whole.items, "Cut before event \(cut + 1)")
+            #expect(CompanionChatBase.Mark(paged) == mark)
+        }
+        // And a page at a time, all the way back.
+        var walked = await CompanionChatProjector.replaying(Self.snapshot(of: [events[events.count - 1]]))
+        for index in (0..<events.count - 1).reversed() {
+            _ = walked.prepend(await CompanionChatProjector.replayingEarlier(Self.snapshot(of: [events[index]]), sessionID: "s1", before: Int64(index + 2)))
+        }
+        #expect(walked.items == whole.items)
+    }
+
+    @Test func aStreamingReplyKeepsGrowingOnceItsBeginningArrives() async throws {
+        let h = try await start(); defer { h.stop() }
+        await h.transport.enqueueRead("chatHistory", Self.answer(nil, last: 302, delta: false, truncated: true, fields: [
+            "state": .string("running"), "nextBeforeSeq": .integer(302),
+            "events": .array([Self.event(302, "agent_message_chunk", Self.strings(["messageId": "live", "text": "two "]))])]))
+        await h.store.load(h.target, force: true)
+        await earlier(h, Self.answer(nil, last: 302, delta: false, fields: [
+            "events": .array([Self.said(300), Self.event(301, "agent_message_chunk", Self.strings(["messageId": "live", "text": "one "]))])]))
+        await h.transport.emit(.message(.init(type: "chat:event", payload: .object(["agentId": .string("agent"),
+            "event": Self.event(303, "agent_message_chunk", Self.strings(["messageId": "live", "text": "three"]))]), seq: 101)))
+        try await h.waitUntil { chat(h).lastSequence == 303 }
+        let reply = try #require(chat(h).lastMessage(withID: "live"))
+        #expect(reply.text == "one two three" && reply.isStreaming)
+        #expect(ids(chat(h).items) == ["message:m300", "message:live"])
+    }
+
+    /// The first page carries queued messages from further back, and they come again where they were written.
+    @Test func aQueuedMessageFromFurtherBackIsShownOnce() async throws {
+        let h = try await start(); defer { h.stop() }
+        let waiting = Self.user(250, "waiting", "When you can")
+        await h.transport.enqueueRead("chatHistory", Self.answer(nil, last: 303, delta: false, truncated: true, fields: [
+            "nextBeforeSeq": .integer(301), "events": .array([waiting, Self.said(301)]),
+            "queuedMessageIds": .array([.string("waiting")]), "queueStateSeq": .integer(290)]))
+        await h.store.load(h.target, force: true)
+        await earlier(h, Self.answer(nil, last: 303, delta: false, fields: ["events": .array([Self.said(249), waiting, Self.said(251)])]))
+        #expect(ids(chat(h).items) == ["message:m249", "message:m251", "message:waiting", "message:m301"])
+        #expect(chat(h).lastMessage(withID: "waiting")?.queueState == .queued)
+    }
+
+    /// Whatever still waits is listed with the live chat, so an old request can't come back asking.
+    @Test func anUnansweredRequestFromAnEarlierPageIsOver() async throws {
+        let h = try await opened(); defer { h.stop() }
+        await earlier(h, Self.answer(nil, last: 303, delta: false, fields: ["events": .array([
+            Self.event(200, "permission_request", Self.strings(["requestId": "old", "title": "Run it"])), Self.said(201)])]))
+        guard case .approval(let approval)? = chat(h).items.first else { Issue.record("Expected the request"); return }
+        #expect(approval.resolution == .cancelled)
+        #expect(h.store.pinnedApproval(for: h.target) == nil)
+    }
+
     // MARK: Connections
 
     private func reads(_ h: H) async -> [String] { await h.transport.readRoutes.map(\.name) }
