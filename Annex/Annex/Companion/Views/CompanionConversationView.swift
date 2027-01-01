@@ -558,7 +558,7 @@ struct CompanionConversationView: View, Equatable {
                 beginDecisionChatJump: { decisionChatJumps.begin($0) },
                 finishDecisionChatJump: { decisionChatJumps.finish($0) },
                 dismissComposer: dismissComposer,
-                header: { timelineHeader(recoveryIsVisible: state.recoveryIsVisible) }).equatable()
+                header: { timelineHeader(recoveryIsVisible: state.recoveryIsVisible, showsOldestLoaded: $0, loadEarlier: $1) }).equatable()
         }
         .environment(\.companionHostOffline, connection == .offline)
         // The hidden renderer owns a private reader. Opening seeds from the current real bookmark,
@@ -566,15 +566,45 @@ struct CompanionConversationView: View, Equatable {
         .id(CompanionConversationLoadIdentity(target: target, prewarming: isPrewarming))
     }
 
-    /// Recovery owns loading/errors above the transcript; archive and settled empty-state content stay here.
-    @ViewBuilder private func timelineHeader(recoveryIsVisible: Bool) -> some View {
-        if conversation.hasEarlierMessages {
+    /// Recovery owns loading/errors above the transcript; earlier messages and settled empty-state content stay here.
+    /// An older page goes above the oldest loaded message, so it's offered only where that message is laid out.
+    @ViewBuilder private func timelineHeader(recoveryIsVisible: Bool, showsOldestLoaded: Bool, loadEarlier: @escaping () -> Void) -> some View {
+        let loadsInline = conversation.canLoadEarlierInline || conversation.isLoadingEarlier || conversation.earlierError != nil
+        if loadsInline {
+            if showsOldestLoaded {
+                // One height for every state, so the messages below don't move as it changes.
+                earlierControl(loadEarlier).font(.caption).frame(maxWidth: .infinity, minHeight: 44)
+            }
+        } else if conversation.hasEarlierMessages {
             Button("Read earlier messages in archive", systemImage: "clock.arrow.circlepath") { activeSheet = .archive }
                 .font(.caption).frame(maxWidth: .infinity)
         }
         if (conversation.itemCount == 0) && !recoveryIsVisible {
             ContentUnavailableView("No messages yet. Send one to start.", systemImage: "bubble.left.and.text.bubble.right")
                 .accessibilityIdentifier("companion-empty-conversation")
+        }
+    }
+
+    @ViewBuilder private func earlierControl(_ load: @escaping () -> Void) -> some View {
+        if conversation.isLoadingEarlier {
+            HStack(spacing: 8) {
+                ProgressView().controlSize(.small)
+                Text("Loading earlier messages…").foregroundStyle(Color(palette.secondaryLabel))
+            }
+            .accessibilityElement(children: .combine)
+            .accessibilityIdentifier("companion-loading-earlier")
+        } else if let error = conversation.earlierError {
+            HStack(spacing: 8) {
+                Text(error).foregroundStyle(Color(palette.secondaryLabel))
+                    .accessibilityIdentifier("companion-earlier-error")
+                Button("Try again", action: load)
+                    .frame(minHeight: 44).contentShape(Rectangle())
+                    .accessibilityIdentifier("companion-retry-earlier")
+            }
+        } else {
+            Button("Load earlier messages", systemImage: "arrow.up.circle", action: load)
+                .frame(minHeight: 44).contentShape(Rectangle())
+                .accessibilityIdentifier("companion-load-earlier")
         }
     }
 
@@ -675,7 +705,8 @@ private struct CompanionConversationTranscript<Header: View>: View, Equatable {
     let beginDecisionChatJump: (UUID) -> Bool
     let finishDecisionChatJump: (UUID) -> Void
     let dismissComposer: () -> Void
-    @ViewBuilder var header: () -> Header
+    /// Whether the oldest loaded message is laid out, and what loads the page before it.
+    @ViewBuilder var header: (Bool, @escaping () -> Void) -> Header
     @State private var followLatest = true
     @State private var readingScrollPosition = ScrollPosition(edge: .bottom)
     @State private var openingWindowStartID: String?
@@ -715,7 +746,7 @@ private struct CompanionConversationTranscript<Header: View>: View, Equatable {
          beginDecisionChatJump: @escaping (UUID) -> Bool,
          finishDecisionChatJump: @escaping (UUID) -> Void,
          dismissComposer: @escaping () -> Void,
-         @ViewBuilder header: @escaping () -> Header) {
+         @ViewBuilder header: @escaping (Bool, @escaping () -> Void) -> Header) {
         self.store = store
         self.target = target
         self.opening = opening
@@ -754,7 +785,7 @@ private struct CompanionConversationTranscript<Header: View>: View, Equatable {
     private var readingBookmark: CompanionReadingBookmark { readingBookmarkOverride ?? store.readingBookmark(for: target) }
     private var readingViewport: CompanionReadingViewport { readingBookmark.viewport }
     private var conversation: CompanionConversation { store.transcriptConversation(for: target) }
-    /// Only the archive link precedes actual entries.
+    /// Only the control for earlier messages precedes actual entries.
     private var hasTimelineHeader: Bool { conversation.hasEarlierMessages }
 
     private var showsLatestControl: Bool { showsLatestControl(atLatest: transcriptLayout.atLatest) }
@@ -886,7 +917,7 @@ private struct CompanionConversationTranscript<Header: View>: View, Equatable {
         return ScrollView {
             CompanionTranscriptRootLayout(topPadding: 24, sink: frameSink, settledHeightVersion: settledHeightVersion) {
                 VStack(alignment: .leading, spacing: 22) {
-                    header()
+                    header(window.hiddenCount == 0, loadEarlier)
                     if window.hiddenCount > 0 {
                         Button("Show earlier messages", systemImage: "arrow.up.circle") {
                             showEarlier(in: rows)
@@ -1158,6 +1189,9 @@ private struct CompanionConversationTranscript<Header: View>: View, Equatable {
                 }
                 if !didCompleteRestore && metrics.isAtTrueBottom { setFollowing(true, reason: .bottom) }
                 else if !readingViewport.isInteracting && followLatest && scrolledUp { setFollowing(false, reason: .nativeUpward) }
+                // Arriving at the top from the status bar isn't asking for more; scrolling on from there is.
+                let pulledUp = readingViewport.isInteracting && new.contentOffset.y < old.contentOffset.y
+                if !completedNativeTop, scrolledUp || pulledUp { loadEarlierNearTop(metrics) }
                 if didCompleteRestore || savedInFramesHandler { return }
                 // A native upward animation keeps its current bookmark even if a chunk's height preference lags.
                 // Otherwise restoration can undo the jump. Layout changes still restore the existing entry first.
@@ -1612,6 +1646,84 @@ private struct CompanionConversationTranscript<Header: View>: View, Equatable {
         shownEntries += CompanionTimelineWindow.pageSize
     }
 
+    /// Reads the page before this one as the reader nears the top, so scrolling up carries on.
+    private func loadEarlierNearTop(_ metrics: CompanionScrollMetrics) {
+        guard !followLatest, !isPrewarming, !hasDisappeared, ownsReadingViewport, canRecordReadingPosition,
+              !readingViewport.isRestoring, !readingViewport.isScrollingToTop else { return }
+        let visibleHeight = metrics.containerHeight - metrics.topInset - metrics.bottomInset
+        guard metrics.normalizedOffset <= max(240, visibleHeight * 0.5) else { return }
+        let chat = store.conversationChrome(for: target)
+        guard chat.canLoadEarlierInline, !chat.isLoading, !chat.requiresResync,
+              let oldest = store.timelineRows(for: target).first, isLaidOut(oldest) else { return }
+        // Scrolling without a finger, as VoiceOver does, can leave the bottom as SwiftUI's target. The loading row's
+        // layout would then return the reader there.
+        if !readingScrollPosition.isPositionedByUser, readingScrollPosition.edge == .bottom {
+            readingScrollPosition.scrollTo(y: metrics.normalizedOffset)
+        }
+        loadEarlier()
+    }
+
+    private func loadEarlier() {
+        guard !isPrewarming else { return }
+        Task {
+            await store.loadEarlier(for: target, whenReady: { await readerToSettle() }, joined: { earlierJoined(above: $0) })
+        }
+    }
+
+    /// Rows can't be added above a finger or a fling without moving what's under it, so a page waits for the scroll to end.
+    private func readerToSettle() async {
+        while !Task.isCancelled, !hasDisappeared, ownsReadingViewport,
+              readingViewport.isInteracting || readingViewport.gesture.hasStarted
+                || readingViewport.isRestoring || readingViewport.isScrollingToTop {
+            do { try await AnnexClock.live.sleep(.milliseconds(30)) } catch { return }
+        }
+    }
+
+    /// Every laid-out entry reports a frame. A reply's first slice has its row's ID.
+    private func isLaidOut(_ row: CompanionTimelineRow) -> Bool {
+        readingViewport.frames[row.id] != nil
+            || CompanionTimelineEntry.row(row).frameIDs.contains { readingViewport.frames[$0] != nil }
+    }
+
+    /// Runs in the same update as the new rows: lays them out above `previous` and keeps the reader where they are.
+    private func earlierJoined(above previous: [CompanionTimelineRow]) {
+        // With rows still hidden above, "Show earlier messages" leads to the new ones.
+        guard !hasDisappeared, ownsReadingViewport, let oldest = previous.first, isLaidOut(oldest) else { return }
+        let rows = store.timelineRows(for: target)
+        let added = CompanionTimelineEntry.entries(for: Array(rows.prefix(max(0, rows.count - previous.count)))).count
+        let laidOut = readingViewport.frames.count
+        if !followLatest {
+            setFollowing(false, reason: .earlier)
+            if let metrics = readingViewport.metrics { saveReadingPosition(metrics) }
+            anchorBelowJoin(oldest, rows: rows)
+            // As for Show earlier, guard geometry saves before the rows arrive.
+            frameSink.advancePositionGeneration()
+            readingViewport.holdForScroll()
+            readingViewport.restoreOffset = nil
+            splitState.activeTurnWindowStartID = nil
+            splitState.pendingQuietSettle = false
+        }
+        if openingWindowStartID != nil {
+            openingWindowStartID = rows.first.flatMap { CompanionTimelineEntry.entries(for: $0).first?.id }
+            windowEndLimit = windowEndLimit.map { $0 + added }
+        }
+        // A page to spare, so replies arriving meanwhile don't push the oldest rows back out of the window.
+        shownEntries = max(shownEntries, laidOut + added + CompanionTimelineWindow.pageSize)
+    }
+
+    /// The oldest row can change as a page joins it: tool calls fold into one run, and a reply gets its beginning. Keep the
+    /// reader's place by the entry after it, which can't.
+    private func anchorBelowJoin(_ oldest: CompanionTimelineRow, rows: [CompanionTimelineRow]) {
+        guard let entryID = readingBookmark.position.entryID, oldest.contains(entryID: entryID) else { return }
+        let below = readingViewport.frames.filter { !oldest.contains(entryID: $0.key) }.min { $0.value.lowerBound < $1.value.lowerBound }
+        if let below {
+            readingBookmark.position.entryID = below.key
+            readingBookmark.position.distanceFromEntry = readingBookmark.position.offset - below.value.lowerBound
+        } else if case .activity? = rows.last(where: { $0.contains(entryID: entryID) }) {
+            readingBookmark.position.entryID = rows.last { $0.contains(entryID: entryID) }?.id
+        }
+    }
+
     private static func metrics(_ geometry: ScrollGeometry) -> CompanionScrollMetrics {
         .init(offset: geometry.contentOffset.y, contentHeight: geometry.contentSize.height,
               availableHeight: geometry.containerSize.height, topInset: geometry.contentInsets.top,
@@ -1653,6 +1765,7 @@ private struct CompanionConversationTranscript<Header: View>: View, Equatable {
                 transcriptLayout.recordAtLatest(metrics.isAtTrueBottom)
                 if metrics.isAtTrueBottom { setFollowing(true, reason: .bottom) }
                 saveReadingPosition(metrics)
+                loadEarlierNearTop(metrics)
             }
             readingViewport.gesture.end()
             if old == .animating, !hadGesture, followLatest,

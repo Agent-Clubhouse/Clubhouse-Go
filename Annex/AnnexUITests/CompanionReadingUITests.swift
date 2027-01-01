@@ -404,6 +404,36 @@ import UIKit
         let shot = XCTAttachment(screenshot: app.screenshot()); shot.name = "Reading controls above the composer"; shot.lifetime = .keepAlways; add(shot)
     }
 
+    /// Older messages come a page at a time as you scroll up, past the page the chat opened with.
+    func testScrollingUpLoadsEarlierPagesInline() {
+        let app = launchApp(["--companion-preview", "--companion-preview-reading", "--companion-preview-earlier-pages", "--companion-preview-follow-trace"], allowance: 360)
+        openRiver(app)
+        let composer = element(app, "companion-composer"), header = element(app, "companion-chat-header")
+        XCTAssertTrue(app.staticTexts["Paged marker 60."].waitForExistence(timeout: 10))
+        XCTAssertFalse(app.staticTexts["Paged marker 45."].exists, "The chat opens on its latest page")
+        func drag(_ distance: CGFloat) {
+            let top = header.frame.maxY + 40
+            let start = app.coordinate(withNormalizedOffset: .zero).withOffset(CGVector(dx: app.frame.midX, dy: top))
+            start.press(forDuration: 0.05, thenDragTo: start.withOffset(CGVector(dx: 0, dy: min(distance, composer.frame.minY - top - 40))),
+                        withVelocity: .slow, thenHoldForDuration: 0.1)
+        }
+        let oldest = app.staticTexts["Paged marker 1."]
+        for _ in 0..<40 {
+            checkTimeLeft("scrolling up through the earlier pages")
+            if oldest.exists && oldest.isHittable { break }
+            drag(420)
+        }
+        XCTAssertTrue(oldest.isHittable, "Scrolling alone reaches the first message")
+        XCTAssertTrue(app.pausedChatNavigation.exists, "Loading earlier pages never returns to the latest message")
+        XCTAssertFalse(app.buttons["companion-show-earlier"].exists)
+        XCTAssertFalse(app.buttons["companion-load-earlier"].exists, "Nothing is before the first message")
+        XCTAssertFalse(app.buttons["Read earlier messages in archive"].exists)
+        let y = oldest.frame.minY
+        RunLoop.current.run(until: Date().addingTimeInterval(1))
+        XCTAssertEqual(oldest.frame.minY, y, accuracy: 1)
+        capture(app, "First message reached by scrolling")
+    }
+
     func testLatestClearsAfterTinyUpScrollBounceAndKeyboardLayout() {
         let app = launchApp(["--companion-preview", "--companion-preview-reading", "--companion-preview-follow-trace"])
         openRiver(app)

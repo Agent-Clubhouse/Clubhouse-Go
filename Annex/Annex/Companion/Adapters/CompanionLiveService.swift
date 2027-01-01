@@ -559,17 +559,20 @@ import ClubhouseTransport
                 guard projectionOrder[target.hostID]?.canInstallHistory(projection.sessionID, target: target, since: chatRevision) != false else {
                     throw CompanionHistoryReadChanged(message: "The conversation changed while loading. Refresh to synchronize its current session.")
                 }
-                let hasEarlierMessages: Bool, fileLinkRules: CompanionFileLinkRules
+                var hasEarlierMessages = start?.base.hasEarlierMessages ?? false, nextBeforeSequence = start?.base.nextBeforeSequence
+                let fileLinkRules: CompanionFileLinkRules
                 if case .page(let page, _) = read {
                     hasEarlierMessages = page["truncated"].boolValue
-                } else { hasEarlierMessages = start?.base.hasEarlierMessages ?? false }
+                    nextBeforeSequence = CompanionChatBase.cursor(in: page)
+                }
                 if let snapshot { fileLinkRules = CompanionFileLinkRules.from(snapshot: snapshot, windows: windowsHosts.contains(target.hostID)) }
                 else { fileLinkRules = start?.base.fileLinkRules ?? .init() }
                 var base: CompanionChatBase?
                 if let deltaEpoch, let session = projection.sessionID, snapshot == nil || snapshot?["epoch"]?.string == deltaEpoch {
                     base = .init(epoch: deltaEpoch, sessionID: session,
                                  sequence: max(projection.lastSequence, snapshot?["lastSeq"]?.integer.flatMap(Int.init(exactly:)) ?? start?.base.sequence ?? 0),
-                                 hasEarlierMessages: hasEarlierMessages, fileLinkRules: fileLinkRules, isReadOnly: isReadOnly, etag: etag, mark: .init(projection),
+                                 hasEarlierMessages: hasEarlierMessages, nextBeforeSequence: nextBeforeSequence,
+                                 fileLinkRules: fileLinkRules, isReadOnly: isReadOnly, etag: etag, mark: .init(projection),
                                  // Events between this answer and the connection's new baseline reached neither.
                                  beforeBreak: chatBreaks[target.hostID] == chatBreak ? nil : projection)
                 }
@@ -587,6 +590,8 @@ import ClubhouseTransport
                     }
                     projection = current
                     base = chatBases[target]
+                    // The kept transcript may reach further back than this page.
+                    if let base { hasEarlierMessages = base.hasEarlierMessages; nextBeforeSequence = base.nextBeforeSequence }
                 }
                 if chatBreaks[target.hostID] != chatBreak { projection.controls.awaitingStartModel = false }
                 // Live events received while HTTP was in flight are applied after its snapshot.
@@ -625,7 +630,7 @@ import ClubhouseTransport
                 emitHosts()
                 // Whether it can be woken isn't part of what the desktop compares.
                 if isReadOnly, snapshot == nil { Task { [weak self] in await self?.refreshWakePermission(for: target) } }
-                return .init(items: projection.items, hasEarlierMessages: hasEarlierMessages, lastSequence: projection.lastSequence, sessionID: projection.sessionID,
+                return .init(items: projection.items, hasEarlierMessages: hasEarlierMessages, nextBeforeSequence: nextBeforeSequence, lastSequence: projection.lastSequence, sessionID: projection.sessionID,
                              fileLinkRules: fileLinkRules,
                              capabilities: availableCapabilities(projection.capabilities, target: target))
             } catch {
@@ -644,6 +649,45 @@ import ClubhouseTransport
             }
 
         }
+    }
+
+    func earlierHistory(for target: CompanionTarget, sessionID: String, before: Int64,
+                        whenReady: @MainActor () async throws -> Void) async throws -> CompanionEarlierHistory {
+        let transport = try transport(for: target.hostID)
+        let generation = historyGenerations[target], hostToken = projectionOrder[target.hostID, default: .init()].token
+        // A read of the chat replaces the transcript this page would join, whether it began before this one or during it.
+        func stillJoins() -> Bool {
+            buffers[target] == nil && historyGenerations[target] == generation
+                && projectionOrder[target.hostID]?.token == hostToken && projections[target]?.sessionID == sessionID
+        }
+        guard stillJoins() else { throw CancellationError() }
+        let page: AnnexJSON
+        do {
+            page = try await AnnexTelemetry.shared.measure(.history) {
+                try await transport.read(.chatHistory(agentID: target.agentID, sessionID: sessionID, beforeSeq: before,
+                                                      limit: CompanionChatBase.earlierLimit))
+            }
+        } catch {
+            guard stillJoins(), !(error is CancellationError) else { throw CancellationError() }
+            throw CompanionServiceError.unavailable(Self.readableError(error))
+        }
+        guard page["sessionId"]?.string == sessionID else {
+            throw CompanionServiceError.unavailable("Earlier messages are no longer available.")
+        }
+        let older = await CompanionChatProjector.replayingEarlier(page, sessionID: sessionID, before: before)
+        try await whenReady()
+        try Task.checkCancellation()
+        // From here to the return nothing waits, so no live event falls between the two transcripts.
+        guard stillJoins(), var projection = projections[target] else { throw CancellationError() }
+        let joined = projection.prepend(older)
+        projections[target] = projection
+        let hasEarlierMessages = page["truncated"].boolValue, next = CompanionChatBase.cursor(in: page, before: before)
+        // Catching up continues from the base, so it has to reach as far back as what's shown.
+        _ = chatBases[target]?.beforeBreak?.prepend(older)
+        chatBases[target]?.hasEarlierMessages = hasEarlierMessages
+        chatBases[target]?.nextBeforeSequence = next
+        return .init(items: joined.added, completed: joined.completed, hasEarlierMessages: hasEarlierMessages,
+                     nextBeforeSequence: next, lastSequence: projection.lastSequence)
     }
 
     func agentBuffer(for target: CompanionTarget) async throws -> AnnexAgentBuffer {

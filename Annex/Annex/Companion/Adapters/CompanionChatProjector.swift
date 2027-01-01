@@ -37,6 +37,8 @@ nonisolated struct CompanionChatProjector {
     /// Messages explicitly removed by `queue_state(removed)` / `queue_removed` so stale membership lists never resurrect them.
     private var terminalRemovedIDs: Set<String> = []
     var queueRemovalSupported = false
+    /// What this transcript heard about rows it doesn't have, because they're on an older page. `prepend` settles them.
+    private var loose = LooseEnds()
     /// The composer's model, effort and level, folded from this session's events. Shown only while the session is live.
     var controls = CompanionChatControls()
     /// The sequence of the latest `session_info` that listed efforts, so a model switch can wait for the new list.
@@ -91,6 +93,22 @@ nonisolated struct CompanionChatProjector {
             for event in page["events"].arrayValue where event["sessionId"]?.string == projection.sessionID { projection.apply(event) }
         }
         if let last = pages.last { projection.settle(on: last) }
+        return projection
+    }
+
+    /// An older page on its own, also off the main thread, for `prepend`. What the desktop says of the chat now belongs to
+    /// the live transcript, so only the page's events are read.
+    @concurrent static func replayingEarlier(_ page: AnnexJSON, sessionID: String, before: Int64) async -> Self {
+        #if DEBUG
+        await replayGate?()
+        #endif
+        var projection = Self()
+        projection.allowsHistoricalQueueInference = page["readOnly"].boolValue
+        projection.sessionID = sessionID
+        if let caps = page["capabilities"], caps != .null { projection.updateCapabilities(caps) }
+        for event in page["events"].arrayValue where event["sessionId"]?.string == sessionID {
+            if let sequence = event["seq"]?.integer, sequence < before { projection.apply(event) }
+        }
         return projection
     }
 
@@ -172,7 +190,7 @@ nonisolated struct CompanionChatProjector {
             if status != .working && status != .approval && status != .waiting { turnStartedAt = nil }
         case "turn_started":
             status = .working; turnStartedAt = time ?? turnStartedAt
-            if data["trigger"]?.string != "system" { consumeNativeQueueHead() }
+            if data["trigger"]?.string != "system" { loose.turnStarted = true; consumeNativeQueueHead() }
         case "turn_ended":
             turnStartedAt = nil
             // A cancelled turn leaves the session alive between turns, which the desktop shows as Done.
@@ -208,6 +226,7 @@ nonisolated struct CompanionChatProjector {
                 applyQueueMembership()
                 let queued = queuedMessageIDs
                 for id in transitionIDs {
+                    if message(id: id) == nil, loose.queueStates[id]?.isTerminal != true { loose.queueStates[id] = state }
                     let wasSettledBySessionEnd = settledBySessionEndIDs.contains(id)
                     var clearContent = false
                     var clearSettledMark = false
@@ -274,6 +293,7 @@ nonisolated struct CompanionChatProjector {
             let existing = message(id: messageID)
             let timestamp = existing?.timestamp ?? time, subagentID = data["subagentId"]?.string ?? existing?.subagentID
             if type == "agent_message_chunk" {
+                if existing == nil { loose.replies.insert(messageID) }
                 // LiveService publishes this value as an upsert, not a textDelta. Keep
                 // the append witness at the actual wire mutation site across copies.
                 var message = existing ?? .init(id: messageID, role: .assistant, text: "")
@@ -281,6 +301,7 @@ nonisolated struct CompanionChatProjector {
                 message.role = .assistant; message.timestamp = timestamp; message.isStreaming = true; message.subagentID = subagentID
                 upsert(.message(message))
             } else {
+                loose.replies.remove(messageID)
                 // An authoritative full message is a replacement, including changed UTF-8.
                 upsert(.message(.init(id: messageID, role: .assistant, text: text, timestamp: timestamp, subagentID: subagentID)))
             }
@@ -314,6 +335,16 @@ nonisolated struct CompanionChatProjector {
             let location = data["locations"].arrayValue.first?["path"]?.string ?? old?.location
             let awaitsApproval = rawStatus.map { $0 == "pending" } ?? old?.awaitsApproval ?? false
             let subagentID = data["subagentId"]?.string ?? old?.subagentID
+            if type == "tool_call" { loose.tools[toolID] = nil }
+            else if var missing = old == nil ? LooseEnds.ToolFields.all : loose.tools[toolID] {
+                if data["title"]?.string != nil || data["toolName"]?.string != nil { missing.remove(.name) }
+                if Self.inputSummary(data["rawInput"]) != nil { missing.remove(.summary) }
+                if rawStatus != nil { missing.remove(.state) }
+                if output != nil, data["contentMode"]?.string != "append" { missing.remove(.output) }
+                if data["content"] != nil, data["contentMode"]?.string != "append" { missing.remove(.changes) }
+                if data["media"] != nil { missing.remove(.images) }
+                loose.tools[toolID] = missing
+            }
             upsert(.tool(CompanionTool(id: toolID, name: name, summary: summary, output: combined, state: state, images: images,
                                        kind: kind, location: location, hasChanges: changes, awaitsApproval: awaitsApproval,
                                        exitCode: exitCode, subagentID: subagentID, cutEvents: cutEvents)))
@@ -322,9 +353,12 @@ nonisolated struct CompanionChatProjector {
             upsert(.approval(approval))
             status = .approval
         case "permission_resolved":
-            guard let requestID = data["requestId"]?.string,
-                  let index = itemIndices["approval:\(requestID)"], case .approval(var approval) = items[index] else { return }
-            switch data["decision"]?.string { case "allow": approval.resolution = .allowed; case "cancelled": approval.resolution = .cancelled; default: approval.resolution = .denied }
+            guard let requestID = data["requestId"]?.string else { return }
+            let resolution: CompanionApproval.Resolution = switch data["decision"]?.string { case "allow": .allowed; case "cancelled": .cancelled; default: .denied }
+            guard let index = itemIndices["approval:\(requestID)"], case .approval(var approval) = items[index] else {
+                loose.approvals[requestID] = resolution; return
+            }
+            approval.resolution = resolution
             items[index] = .approval(approval)
         case "question":
             guard let requestID = data["requestId"]?.string else { return }
@@ -341,9 +375,12 @@ nonisolated struct CompanionChatProjector {
             upsert(.question(.init(id: requestID, prompts: prompts, hasUnreadablePrompts: prompts.count != suppliedPrompts.count,
                                   requestedAt: time))); status = .waiting
         case "question_resolved":
-            guard let requestID = data["requestId"]?.string,
-                  let index = itemIndices["question:\(requestID)"], case .question(var question) = items[index] else { return }
-            question.resolution = data["cancelled"].boolValue ? .cancelled : .answered; items[index] = .question(question)
+            guard let requestID = data["requestId"]?.string else { return }
+            let resolution: CompanionQuestion.Resolution = data["cancelled"].boolValue ? .cancelled : .answered
+            guard let index = itemIndices["question:\(requestID)"], case .question(var question) = items[index] else {
+                loose.questions[requestID] = resolution; return
+            }
+            question.resolution = resolution; items[index] = .question(question)
         case "plan":
             let plan = data["entries"].arrayValue.map { entry in
                 "\(entry["status"]?.string == "completed" ? "✓" : entry["status"]?.string == "in_progress" ? "→" : "○") \(entry["content"]?.string ?? "")"
@@ -449,9 +486,12 @@ nonisolated struct CompanionChatProjector {
                 + (routed.isEmpty ? CompanionMessageRouting.parseRoutedText(text) : routed)
             target.text = Self.userText(Self.coalescedContent(parts))
             target.images += Self.userImages(content, messageID: messageID)
+            loose.joins[itemID]?.append(content)
             upsert(.message(target))
             return
         }
+        // The message this one joined is on an older page, until a whole copy of it arrives.
+        loose.joins[itemID] = queued && itemID != messageID ? [content] : nil
         let incoming = CompanionMessage(id: itemID, role: .user, text: text, timestamp: time,
             clientCommandID: data["clientCommandId"]?.string ?? commandIDsByMessage[itemID],
             queueState: queued ? (queuedMessageIDs.contains(itemID) ? .queued : .submitted) : nil,
@@ -510,6 +550,132 @@ nonisolated struct CompanionChatProjector {
         setCapability(.removeQueued, queueRemovalSupported)
         applyQueueMembership()
         releaseCompletedQueueContent()
+    }
+
+    private struct LooseEnds {
+        struct ToolFields: OptionSet {
+            let rawValue: Int
+            static let name = Self(rawValue: 1), summary = Self(rawValue: 2), state = Self(rawValue: 4)
+            static let output = Self(rawValue: 8), changes = Self(rawValue: 16), images = Self(rawValue: 32)
+            static let all: Self = [.name, .summary, .state, .output, .changes, .images]
+        }
+        /// Replies whose first event here was a chunk, so their text may begin earlier.
+        var replies: Set<String> = []
+        /// What a tool's updates left unsaid, for tools whose call isn't here.
+        var tools: [String: ToolFields] = [:]
+        /// The parts of a queued message that joined one that isn't here.
+        var joins: [String: [[AnnexJSON]]] = [:]
+        var queueStates: [String: CompanionMessage.QueueState] = [:]
+        var approvals: [String: CompanionApproval.Resolution] = [:]
+        var questions: [String: CompanionQuestion.Resolution] = [:]
+        var turnStarted = false
+    }
+
+    /// Puts an older page in front. This transcript knows what happened since, so it wins wherever both have a row, and
+    /// nothing about the live chat moves: its sequence, status, queue and controls stay as they are.
+    mutating func prepend(_ older: Self) -> (added: [CompanionTimelineItem], completed: [CompanionTimelineItem]) {
+        guard older.sessionID == sessionID else { return ([], []) }
+        var added: [CompanionTimelineItem] = [], completed: [CompanionTimelineItem] = []
+        for item in older.items {
+            if let index = itemIndices[item.id] {
+                guard let whole = completing(items[index], from: item, older: older) else { continue }
+                items[index] = whole
+                completed.append(whole)
+            } else if let settled = settling(item, older: older) { added.append(settled) }
+        }
+        items.insert(contentsOf: added, at: 0)
+        rebuildIndices()
+        // A row that was here already keeps only what `completing` left open.
+        let addedIDs = Set(added.map(\.id))
+        loose.replies.formUnion(older.loose.replies.filter { addedIDs.contains("message:\($0)") })
+        loose.tools.merge(older.loose.tools.filter { addedIDs.contains("tool:\($0.key)") }) { mine, _ in mine }
+        loose.joins.merge(older.loose.joins.filter { addedIDs.contains("message:\($0.key)") }) { mine, _ in mine }
+        loose.queueStates.merge(older.loose.queueStates) { mine, _ in mine }
+        loose.approvals.merge(older.loose.approvals) { mine, _ in mine }
+        loose.questions.merge(older.loose.questions) { mine, _ in mine }
+        loose.turnStarted = loose.turnStarted || older.loose.turnStarted
+        terminalRemovedIDs.formUnion(older.terminalRemovedIDs)
+        return (added, completed)
+    }
+
+    /// A row that began on the older page and went on in this one. Nil when this copy is already whole.
+    private mutating func completing(_ newer: CompanionTimelineItem, from older: CompanionTimelineItem, older page: Self) -> CompanionTimelineItem? {
+        switch (newer, older) {
+        case (.message(let message), .message(var first)) where message.role == .assistant:
+            guard loose.replies.contains(message.id) else { return nil }
+            if !page.loose.replies.contains(message.id) { loose.replies.remove(message.id) }
+            first.appendStreamingText(message.text)
+            first.isStreaming = message.isStreaming
+            first.subagentID = message.subagentID ?? first.subagentID
+            return .message(first)
+        case (.message(var message), .message(let first)):
+            guard let parts = loose.joins[message.id] else { return nil }
+            let text: AnnexJSON = .object(["type": .string("text"), "text": .string(first.text)])
+            let all = (page.loose.joins[message.id] ?? page.queuedContentParts[message.id] ?? [[text]]) + parts
+            loose.joins[message.id] = page.loose.joins[message.id] == nil ? nil : all
+            if queuedContentParts[message.id] != nil { queuedContentParts[message.id] = all }
+            message.routed = (first.routed.isEmpty ? CompanionMessageRouting.parseRoutedText(first.text) : first.routed)
+                + (message.routed.isEmpty ? CompanionMessageRouting.parseRoutedText(message.text) : message.routed)
+            message.text = Self.userText(Self.coalescedContent(all))
+            message.images = first.images + message.images
+            message.timestamp = first.timestamp ?? message.timestamp
+            return .message(message)
+        case (.tool(var tool), .tool(let first)):
+            guard let missing = loose.tools.removeValue(forKey: tool.id) else { return nil }
+            if missing.contains(.name) { tool.name = first.name }
+            if missing.contains(.summary) { tool.summary = first.summary }
+            if missing.contains(.state) { tool.state = first.state; tool.awaitsApproval = first.awaitsApproval }
+            if missing.contains(.output), let output = first.output { tool.output = output + (tool.output ?? "") }
+            if missing.contains(.changes) { tool.hasChanges = tool.hasChanges || first.hasChanges }
+            if missing.contains(.images) { tool.images = first.images }
+            tool.kind = tool.kind ?? first.kind
+            tool.location = tool.location ?? first.location
+            tool.exitCode = tool.exitCode ?? first.exitCode
+            tool.subagentID = tool.subagentID ?? first.subagentID
+            let cut = tool.cutEvents
+            tool.cutEvents = first.cutEvents.filter { earlier in !cut.contains { $0.event["type"] == earlier.event["type"] } } + cut
+            if let still = page.loose.tools[tool.id] { loose.tools[tool.id] = still.intersection(missing) }
+            return .tool(tool)
+        default: return nil
+        }
+    }
+
+    /// A row only the older page has, as what followed left it. Nil when it was taken back.
+    private mutating func settling(_ item: CompanionTimelineItem, older page: Self) -> CompanionTimelineItem? {
+        switch item {
+        case .message(var message):
+            if terminalRemovedIDs.contains(message.id) { return nil }
+            // A reply still being written would have a later part here.
+            message.isStreaming = false
+            if message.role == .user, message.clientCommandID == nil { message.clientCommandID = commandIDsByMessage[message.id] }
+            guard Self.isPending(message) else {
+                // Only an abandoned row can still learn how it ended.
+                if page.settledBySessionEndIDs.contains(message.id) {
+                    if let state = loose.queueStates[message.id], state.isTerminal { message.queueState = state }
+                    else { settledBySessionEndIDs.insert(message.id) }
+                }
+                return .message(message)
+            }
+            if let state = loose.queueStates[message.id] { message.queueState = state }
+            else if queuedMessageIDs.contains(message.id) { message.queueState = .queued }
+            else if runtimeOwnedMessageIDs.contains(message.id)
+                        || (page.runtimeOwnedMessageIDs.contains(message.id) && queueStateSequence > page.queueStateSequence) { message.queueState = nil }
+            else if loose.turnStarted && sessionQueue != "client" { message.queueState = nil }
+            else if sessionStartSequence != nil || !isAwake {
+                message.queueState = .failed
+                settledBySessionEndIDs.insert(message.id)
+            }
+            if Self.isPending(message) { queuedContentParts[message.id] = page.queuedContentParts[message.id] }
+            return .message(message)
+        // Whatever is still waiting is listed with the live chat, so a request found only here is over.
+        case .approval(var approval) where approval.resolution == .pending:
+            approval.resolution = loose.approvals[approval.id] ?? .cancelled
+            return .approval(approval)
+        case .question(var question) where question.resolution == .pending:
+            question.resolution = loose.questions[question.id] ?? .cancelled
+            return .question(question)
+        default: return item
+        }
     }
 
     private mutating func releaseCompletedQueueContent() {

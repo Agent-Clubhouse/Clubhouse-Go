@@ -7,6 +7,8 @@ import ClubhouseTransport
 nonisolated struct CompanionChatBase: Sendable {
     /// Bounded pages: a first open shows the latest messages, and catching up takes them in larger steps.
     static let openLimit = 100, tailLimit = 500
+    /// An older page, read as the reader nears the top. As large as the archive's.
+    static let earlierLimit = 300
     /// A chat this far behind is opened again rather than caught up.
     static let maximumTailReads = 20
 
@@ -27,6 +29,8 @@ nonisolated struct CompanionChatBase: Sendable {
     /// The desktop's last sequence, which can be past the last event it sent: some events aren't for this phone.
     var sequence: Int
     var hasEarlierMessages: Bool
+    /// Where the next older page ends. Catching up leaves it alone: a tail says nothing of what came before.
+    var nextBeforeSequence: Int64?
     var fileLinkRules: CompanionFileLinkRules
     var isReadOnly: Bool
     var etag: String?
@@ -34,6 +38,13 @@ nonisolated struct CompanionChatBase: Sendable {
     /// The transcript from before a break in this chat's events. Live events after a break still show, but catching up
     /// starts here, so the missing ones between are asked for. Nil while nothing was missed.
     var beforeBreak: CompanionChatProjector?
+
+    /// The cursor a page gives for the one before it. Nil at the start of the chat, from a desktop that sends none, and
+    /// for a cursor that doesn't move back, which would otherwise ask for the same page for ever.
+    static func cursor(in page: AnnexJSON, before: Int64? = nil) -> Int64? {
+        guard page["truncated"].boolValue, let next = page["nextBeforeSeq"]?.integer, next > 0 else { return nil }
+        return before.map { next < $0 } ?? true ? next : nil
+    }
 
     enum Read: Sendable {
         /// 304: nothing happened since the last read.

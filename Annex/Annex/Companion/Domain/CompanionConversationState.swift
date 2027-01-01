@@ -32,6 +32,9 @@ nonisolated struct CompanionConversationChrome: Equatable, Sendable {
     var isLoaded: Bool
     var error: String?
     var hasEarlierMessages: Bool
+    var nextBeforeSequence: Int64?
+    var isLoadingEarlier: Bool
+    var earlierError: String?
     var requiresResync: Bool
     var sessionID: String?
     var itemCount: Int
@@ -41,12 +44,24 @@ nonisolated struct CompanionConversationChrome: Equatable, Sendable {
     var assistantStreams: [String: Bool]
     var hasDuplicateMessageIDs: Bool
     var hasStreamingAssistant: Bool { assistantStreams.values.contains(true) }
+    /// An older page can join this chat now, without a retry.
+    var canLoadEarlierInline: Bool {
+        hasEarlierMessages && nextBeforeSequence != nil && !isLoadingEarlier && earlierError == nil
+            && itemCount < CompanionConversation.maximumInlineItems
+    }
+    func hasSamePaging(as conversation: CompanionConversation) -> Bool {
+        hasEarlierMessages == conversation.hasEarlierMessages && nextBeforeSequence == conversation.nextBeforeSequence
+            && isLoadingEarlier == conversation.isLoadingEarlier && earlierError == conversation.earlierError
+    }
 
     init(_ conversation: CompanionConversation, preservingItems previous: Self? = nil) {
         isLoading = conversation.isLoading
         isLoaded = conversation.isLoaded
         error = conversation.error
         hasEarlierMessages = conversation.hasEarlierMessages
+        nextBeforeSequence = conversation.nextBeforeSequence
+        isLoadingEarlier = conversation.isLoadingEarlier
+        earlierError = conversation.earlierError
         requiresResync = conversation.requiresResync
         sessionID = conversation.sessionID
         itemCount = conversation.items.count
@@ -212,7 +227,7 @@ nonisolated struct CompanionConversations: Sendable {
         if let meta, let next, meta.itemsRevision == next.itemsRevision,
            meta.historyRevision == next.historyRevision, meta.isLoading == next.isLoading,
            meta.isLoaded == next.isLoaded, meta.error == next.error,
-           meta.hasEarlierMessages == next.hasEarlierMessages, meta.lastSequence == next.lastSequence,
+           chrome.hasSamePaging(as: next), meta.lastSequence == next.lastSequence,
            meta.requiresResync == next.requiresResync, meta.sessionID == next.sessionID { return }
         var nextChrome: CompanionConversationChrome
         var nextLatest = latestMessageAt
@@ -262,7 +277,7 @@ nonisolated struct CompanionConversations: Sendable {
             && meta?.isLoading == next?.isLoading
             && meta?.isLoaded == next?.isLoaded
             && meta?.error == next?.error
-            && meta?.hasEarlierMessages == next?.hasEarlierMessages
+            && next.map { chrome.hasSamePaging(as: $0) } == true
             && meta?.requiresResync == next?.requiresResync
             && meta?.sessionID == next?.sessionID
         let isInPlaceStreamingUpdate: Bool

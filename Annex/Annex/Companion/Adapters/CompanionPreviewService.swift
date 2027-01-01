@@ -757,6 +757,28 @@ import ClubhouseTransport
         ])),
         .message(.init(id: "parent-reply", role: .assistant, text: "I’ll review the helper’s changes next."))
     ]
+    #if DEBUG
+    /// A chat whose older messages come a page at a time, as a desktop sends them.
+    private static var pagesEarlier: Bool { ProcessInfo.processInfo.arguments.contains("--companion-preview-earlier-pages") }
+    private static let pagedSession = "preview-earlier-pages"
+    private static func pagedMarkers(_ range: ClosedRange<Int>) -> [CompanionTimelineItem] {
+        range.map { marker in
+            .message(.init(id: "paged-\(marker)", role: .assistant,
+                           text: "Paged marker \(marker).\n\nA stable preview paragraph for testing how older messages load."))
+        }
+    }
+    func earlierHistory(for target: CompanionTarget, sessionID: String, before: Int64,
+                        whenReady: @MainActor () async throws -> Void) async throws -> CompanionEarlierHistory {
+        guard Self.pagesEarlier, sessionID == Self.pagedSession, before > 1 else {
+            throw CompanionServiceError.unavailable("Earlier messages are in the archive.")
+        }
+        try await Task.sleep(for: .milliseconds(200))
+        try await whenReady()
+        let last = Int(before) - 1, first = max(1, last - 14)
+        return .init(items: Self.pagedMarkers(first...last), hasEarlierMessages: first > 1,
+                     nextBeforeSequence: first > 1 ? Int64(first) : nil, lastSequence: 60)
+    }
+    #endif
     func history(for target: CompanionTarget) async throws -> CompanionHistory {
         #if DEBUG
         if Self.showsPinnedDecisions, target == Self.target, pinnedDecisionStep == nil { pinnedDecisionStep = 0 }
@@ -822,6 +844,11 @@ import ClubhouseTransport
                 .question(.init(id: "complete", prompts: [prompt])),
             ], capabilities: [.chat, .answer])
         }
+        #if DEBUG
+        if showsReadingScenario, Self.pagesEarlier {
+            return .init(items: Self.pagedMarkers(46...60), hasEarlierMessages: true, nextBeforeSequence: 46, lastSequence: 60, sessionID: Self.pagedSession)
+        }
+        #endif
         if showsReadingScenario {
             var items: [CompanionTimelineItem] = (1...180).map { (marker: Int) -> CompanionTimelineItem in
                 let text: String = "Reading marker \(marker).\n\nA stable preview paragraph for testing history, keyboard and streaming position."

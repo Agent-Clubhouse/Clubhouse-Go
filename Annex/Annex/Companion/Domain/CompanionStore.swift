@@ -1048,7 +1048,77 @@ import Observation
         historyGenerations[target] = generation
         conversations[target, default: .init()].isLoading = true
         conversations[target, default: .init()].error = nil
+        // The reload replaces what an older page would join.
+        if conversations[target]?.earlierLoad != nil { conversations[target]?.earlierLoad = nil }
         return generation
+    }
+
+    /// Adds the page before the oldest message shown, one at a time. `whenReady` lets a reader finish scrolling before
+    /// the page appears, and `joined` runs in the same update as the new rows, with the rows from before them.
+    func loadEarlier(for target: CompanionTarget, whenReady: @MainActor () async -> Void = {},
+                     joined: @MainActor ([CompanionTimelineRow]) -> Void = { _ in }) async {
+        guard !isShutDown, let current = conversations[target], current.isLoaded, !current.isLoading, !current.isLoadingEarlier,
+              current.hasEarlierMessages, current.hasRoomForEarlier,
+              let sessionID = current.sessionID, var before = current.nextBeforeSequence else { return }
+        let load = UUID()
+        func ownsLoad() -> Bool { conversations[target]?.earlierLoad == load }
+        conversations[target]?.earlierLoad = load
+        conversations[target]?.earlierError = nil
+        do {
+            // Some pages have nothing to read, such as a run of usage reports or tool calls. Don't stop on those.
+            for _ in 0..<Self.maximumEarlierReads {
+                let page = try await service.earlierHistory(for: target, sessionID: sessionID, before: before) {
+                    await whenReady()
+                    guard ownsLoad() else { throw CancellationError() }
+                }
+                guard ownsLoad() else { return }
+                joinEarlier(page, to: target, joined: joined)
+                let addedSomethingToRead = page.items.contains { if case .tool = $0 { false } else { true } }
+                guard !addedSomethingToRead, conversations[target]?.hasRoomForEarlier == true,
+                      let next = page.nextBeforeSequence, next < before else { break }
+                before = next
+            }
+            conversations[target]?.earlierLoad = nil
+        } catch {
+            guard ownsLoad() else { return }
+            conversations[target]?.earlierLoad = nil
+            if !(error is CancellationError) { conversations[target]?.earlierError = error.localizedDescription }
+        }
+    }
+    private static let maximumEarlierReads = 5
+
+    private func joinEarlier(_ page: CompanionEarlierHistory, to target: CompanionTarget, joined: ([CompanionTimelineRow]) -> Void) {
+        guard var current = conversations[target] else { return }
+        let previous = current.items, rows = timelineRows(for: target)
+        let shown = Set(previous.map(\.id))
+        let added = Self.carryingLocalImages(page.items.filter { !shown.contains($0.id) }, from: previous)
+        let completed = Dictionary(Self.carryingLocalImages(page.completed, from: previous).map { ($0.id, $0) }, uniquingKeysWith: { _, newer in newer })
+        let acknowledged = Set(added.compactMap { item -> String? in
+            if case .message(let message) = item { return message.clientCommandID }; return nil
+        })
+        let kept = previous.compactMap { item -> CompanionTimelineItem? in
+            // A send whose outcome wasn't known turns out to have arrived.
+            if case .message(let message) = item, message.delivery != .confirmed,
+               let commandID = message.clientCommandID, acknowledged.contains(commandID) { return nil }
+            return completed[item.id] ?? item
+        }
+        // `historyRevision` stays: a new one restores the reading position as if the chat had just opened.
+        current.items = added + kept
+        current.hasEarlierMessages = page.hasEarlierMessages
+        current.nextBeforeSequence = page.nextBeforeSequence
+        current.earlierJoinedAt = page.lastSequence
+        conversations[target] = current
+        if Self.replacesFileStatContent(previous.filter { completed[$0.id] != nil }, with: page.completed) { advanceFileStats(for: target) }
+        refreshHomeDecisionItems(current.items, for: target)
+        joined(rows)
+    }
+
+    /// A timeline published before an older page joined can arrive after it. It doesn't have that page's rows, so keep them.
+    private static func keepingEarlier(_ incoming: [CompanionTimelineItem], sequence: Int, in conversation: CompanionConversation) -> [CompanionTimelineItem] {
+        guard let joinedAt = conversation.earlierJoinedAt, sequence <= joinedAt, !incoming.isEmpty else { return incoming }
+        let ids = Set(incoming.map(\.id))
+        let earlier = conversation.items.prefix { !ids.contains($0.id) }
+        return earlier.count == conversation.items.count ? incoming : earlier + incoming
     }
 
     /// `rereadAfterChange` is set on the one read that follows a `chat_read_changed` refusal, so a second refusal in a
@@ -1087,11 +1157,16 @@ import Observation
                 current.isLoading = false
                 current.isLoaded = true
                 current.hasEarlierMessages = history.hasEarlierMessages
+                current.nextBeforeSequence = history.nextBeforeSequence
+                current.earlierError = nil
                 current.requiresResync = false
                 current.error = nil
             } else {
+                let earlierJoinedAt = history.sessionID == current.sessionID ? current.earlierJoinedAt : nil
                 current = .init(items: history.items + local, isLoading: false, isLoaded: true,
-                                hasEarlierMessages: history.hasEarlierMessages, lastSequence: history.lastSequence, sessionID: history.sessionID)
+                                hasEarlierMessages: history.hasEarlierMessages, nextBeforeSequence: history.nextBeforeSequence,
+                                lastSequence: history.lastSequence, sessionID: history.sessionID)
+                current.earlierJoinedAt = earlierJoinedAt
             }
             current.historyRevision = UUID()
             conversations[target] = current
@@ -3131,7 +3206,8 @@ import Observation
             let replacesTimeline = reset || previousSessionID != sessionID
             if replacesTimeline { clearFullReviews(target) }
             if !reset, let previous = conversation(for: target).lastSequence, sequence < previous { return }
-            let items = Self.carryingLocalImages(incoming, from: previousItems)
+            let published = replacesTimeline ? incoming : Self.keepingEarlier(incoming, sequence: sequence, in: conversation(for: target))
+            let items = Self.carryingLocalImages(published, from: previousItems)
             let commandIDs = Set(items.compactMap { item -> String? in
                 if case .message(let message) = item { return message.clientCommandID }; return nil
             })

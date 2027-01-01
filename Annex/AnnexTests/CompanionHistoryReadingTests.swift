@@ -40,6 +40,40 @@ import UIKit
     }
 }
 
+/// A long chat whose desktop sends 20 messages a page. Each page starts and ends with a tool call, so the runs on either
+/// side of a page's edge fold into one row when it joins.
+@MainActor private final class PagedHistoryService: PreviewBackedService {
+    nonisolated deinit {}
+    let preview = CompanionPreviewService()
+    private(set) var cursors: [Int64] = []
+    /// A page arrives once the test has seen the screen without it.
+    var releasedPages = 0
+    static let newest = 200
+    func events() -> AsyncStream<CompanionEvent> { AsyncStream { $0.finish() } }
+    private func page(before: Int64) -> [CompanionTimelineItem] {
+        let last = Int(before) - 1, first = last - 19
+        func tool(_ id: String) -> CompanionTimelineItem {
+            .tool(.init(id: id, name: "Read file", summary: "Preview file", state: .completed, kind: .read))
+        }
+        return [tool("start-\(first)")] + (first...last).map {
+            .message(.init(id: "paged-\($0)", role: .assistant, text: "Paged marker \($0).\n\nA stable paragraph for reading older messages."))
+        } + [tool("end-\(last)")]
+    }
+    func history(for target: CompanionTarget) async throws -> CompanionHistory {
+        .init(items: page(before: Int64(Self.newest) + 1), hasEarlierMessages: true, nextBeforeSequence: Int64(Self.newest) - 19,
+              lastSequence: Self.newest, sessionID: "paged")
+    }
+    func earlierHistory(for target: CompanionTarget, sessionID: String, before: Int64,
+                        whenReady: @MainActor () async throws -> Void) async throws -> CompanionEarlierHistory {
+        cursors.append(before)
+        let page = cursors.count
+        while releasedPages < page { try await Task.sleep(for: .milliseconds(5)) }
+        try await whenReady()
+        let next = before - 20
+        return .init(items: self.page(before: before), hasEarlierMessages: next > 1, nextBeforeSequence: next > 1 ? next : nil, lastSequence: Self.newest)
+    }
+}
+
 @MainActor final class CompanionHistoryReadingTests: XCTestCase {
     private final class NativeTopDelegate: NSObject, UIScrollViewDelegate {
         var allowsTop = true
@@ -467,6 +501,118 @@ import UIKit
         XCTAssertEqual(scroll.contentOffset.y + scroll.adjustedContentInset.top, 0, accuracy: 1,
                        "A new history restore must not reclaim a pending native-top request")
         XCTAssertEqual(bookmark.position.offset, 0, accuracy: 1)
+    }
+
+    /// Runs `body` with the paged chat on screen, opened at its latest message.
+    private func withPagedChat(_ body: (PagedHistoryService, CompanionStore, UIWindow, UIScrollView, CompanionReadingBookmark) async throws -> Void) async throws {
+        let service = PagedHistoryService()
+        let store = CompanionStore(service: service), target = CompanionPreviewService.target
+        let hosts = CompanionPreviewService.hosts(now: .now)
+        store.apply(.hosts(hosts))
+        await store.load(target)
+        let scene = try XCTUnwrap(UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first)
+        let previousWindow = scene.windows.first(where: \.isKeyWindow)
+        let window = UIWindow(windowScene: scene); window.frame = scene.screen.bounds
+        let agent = try XCTUnwrap(hosts.flatMap(\.allAgents).first { $0.id == target })
+        let host = ReadingHost()
+        window.rootViewController = host
+        host.mount(NavigationStack { CompanionConversationView(store: store, agent: agent) })
+        window.makeKeyAndVisible()
+        defer { host.unmount(); window.isHidden = true; window.rootViewController = nil; previousWindow?.makeKey() }
+        let bookmark = store.readingBookmark(for: target)
+        try await waitUntil(in: window, bookmark: bookmark) { bookmark.viewport.hasInitialized && bookmark.viewport.metrics?.isAtTrueBottom == true }
+        try await body(service, store, window, try XCTUnwrap(transcript(window)), bookmark)
+    }
+
+    private func scrollUp(_ scroll: UIScrollView, to offset: CGFloat) {
+        scroll.setContentOffset(CGPoint(x: 0, y: offset - scroll.adjustedContentInset.top), animated: false)
+    }
+
+    /// The reported dead end: scrolling up stopped at the page the chat opened with.
+    func testScrollingUpCarriesOnThroughEarlierPagesWithoutMovingTheReader() async throws {
+        try await withPagedChat { service, store, window, scroll, bookmark in
+            let target = CompanionPreviewService.target, viewport = bookmark.viewport
+            let revision = store.conversation(for: target).historyRevision
+            XCTAssertEqual(service.cursors, [], "Opening a chat reads only its latest page")
+            var cursor = Int64(PagedHistoryService.newest) - 19
+            for page in 1...9 {
+                scrollUp(scroll, to: 600)
+                try await waitUntil(in: window, bookmark: bookmark) { !bookmark.position.followsLatest && abs((viewport.metrics?.normalizedOffset ?? 0) - 600) <= 1 }
+                XCTAssertEqual(service.cursors.count, page - 1, "Nothing is read this far from the top")
+                // The first visible message here isn't at the page's edge.
+                scrollUp(scroll, to: 200)
+                try await waitUntil(in: window, bookmark: bookmark) { service.cursors.count == page }
+                let entry = "message:paged-\(cursor + 3)"
+                let before = try XCTUnwrap(visibleEntryDistance(entry, bookmark: bookmark))
+                let count = store.conversation(for: target).items.count, height = scroll.contentSize.height
+                service.releasedPages = page
+                try await waitUntil(in: window, bookmark: bookmark) {
+                    store.conversation(for: target).items.count == count + 22 && scroll.contentSize.height > height + 500 && !viewport.isRestoring
+                }
+                // Later layout passes and a live reply below mustn't move it either.
+                store.apply(.upsert(target, .message(.init(id: "live-\(page)", role: .assistant, text: "A reply while reading.")), sequence: PagedHistoryService.newest + page))
+                for _ in 0..<10 { try await nextDisplayFrame(in: window) }
+                let after = try XCTUnwrap(visibleEntryDistance(entry, bookmark: bookmark), "The message being read left the screen on page \(page)")
+                XCTAssertEqual(after, before, accuracy: 1, "Page \(page) moved the message being read")
+                XCTAssertFalse(bookmark.position.followsLatest)
+                XCTAssertGreaterThan(viewport.metrics?.normalizedOffset ?? 0, 600, "The new page is above, ready to scroll into")
+                XCTAssertNotNil(viewport.frames["message:paged-\(cursor - 20)"], "The whole page is laid out, with no Show earlier in the way")
+                XCTAssertEqual(service.cursors.last, cursor)
+                cursor -= 20
+            }
+            let chat = store.conversation(for: target)
+            XCTAssertFalse(chat.hasEarlierMessages)
+            XCTAssertEqual(chat.historyRevision, revision)
+            let messages = chat.items.compactMap { item -> String? in if case .message(let message) = item { message.id } else { nil } }
+            XCTAssertEqual(messages, (1...PagedHistoryService.newest).map { "paged-\($0)" } + (1...9).map { "live-\($0)" })
+            scrollUp(scroll, to: 0)
+            for _ in 0..<10 { try await nextDisplayFrame(in: window) }
+            XCTAssertEqual(service.cursors.count, 9, "The start of the chat is the end of the pages")
+        }
+    }
+
+    /// At the very top the first row is a run of tool calls, which grows and changes identity as the page's last run joins it.
+    func testAPageThatFoldsIntoTheTopRowKeepsTheReadersPlace() async throws {
+        try await withPagedChat { service, store, window, scroll, bookmark in
+            let target = CompanionPreviewService.target
+            scrollUp(scroll, to: 0)
+            try await waitUntil(in: window, bookmark: bookmark) { service.cursors.count == 1 }
+            let entry = "message:paged-181"
+            try await waitUntil(in: window, bookmark: bookmark) { visibleEntryDistance(entry, bookmark: bookmark) != nil }
+            let before = try XCTUnwrap(visibleEntryDistance(entry, bookmark: bookmark))
+            service.releasedPages = 1
+            try await waitUntil(in: window, bookmark: bookmark) {
+                store.conversation(for: target).items.count == 44 && bookmark.viewport.frames["message:paged-161"] != nil && !bookmark.viewport.isRestoring
+            }
+            for _ in 0..<10 { try await nextDisplayFrame(in: window) }
+            XCTAssertNil(bookmark.viewport.frames["activity:tool:start-181"], "The two runs are one row now")
+            XCTAssertEqual(try XCTUnwrap(visibleEntryDistance(entry, bookmark: bookmark)), before, accuracy: 1)
+            XCTAssertFalse(bookmark.position.followsLatest)
+        }
+    }
+
+    /// Rows added above a moving finger would pull the text out from under it.
+    func testAPageWaitsForTheGestureToEnd() async throws {
+        try await withPagedChat { service, store, window, scroll, bookmark in
+            let target = CompanionPreviewService.target
+            scrollUp(scroll, to: 600)
+            try await waitUntil(in: window, bookmark: bookmark) { !bookmark.position.followsLatest }
+            bookmark.viewport.isInteracting = true
+            scrollUp(scroll, to: 200)
+            try await waitUntil(in: window, bookmark: bookmark) { service.cursors.count == 1 }
+            service.releasedPages = 1
+            for _ in 0..<20 { try await nextDisplayFrame(in: window) }
+            XCTAssertEqual(store.conversation(for: target).items.count, 22)
+            XCTAssertTrue(store.conversation(for: target).isLoadingEarlier)
+            let entry = "message:paged-184"
+            let before = try XCTUnwrap(visibleEntryDistance(entry, bookmark: bookmark))
+            bookmark.viewport.isInteracting = false
+            bookmark.viewport.gesture.end()
+            try await waitUntil(in: window, bookmark: bookmark) {
+                store.conversation(for: target).items.count == 44 && bookmark.viewport.frames["message:paged-161"] != nil && !bookmark.viewport.isRestoring
+            }
+            XCTAssertEqual(try XCTUnwrap(visibleEntryDistance(entry, bookmark: bookmark)), before, accuracy: 1)
+        }
     }
 
     func testNativeTopRepairIsOneShotAndNewUserIntentDisarmsIt() async throws {
