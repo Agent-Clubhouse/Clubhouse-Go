@@ -200,6 +200,14 @@ import Testing
     }
 }
 
+/// Build the 12 MiB encoded preview limit in KiB blocks to avoid millions of single-character appends.
+func previewBase64AtLimit(appending suffix: String = "") -> String {
+    let block = String(repeating: "A", count: 1024)
+    var encoded = String(repeating: block, count: 12 * 1024)
+    encoded += suffix
+    return encoded
+}
+
 @Suite @MainActor struct CompanionContentParityServiceTests {
     private func harness() async throws -> LiveServiceHarness {
         try await LiveServiceHarness.start { await $0.setCapability("richContent", .object(["enabled": .bool(true)])) }
@@ -356,7 +364,7 @@ import Testing
         await h.transport.setRead("chatContent", .object(["kind": .string("pdf"), "name": .string("limit.pdf"),
             "base64": .string(atLimit.base64EncodedString())]))
         #expect(try await h.service.content(.file("limit.pdf"), target: h.target).bytes?.count == atLimit.count)
-        for encoded in [Data(count: 8 * 1024 * 1024 + 1).base64EncodedString(), String(repeating: "A", count: 12 * 1024 * 1024 + 4)] {
+        for encoded in [Data(count: 8 * 1024 * 1024 + 1).base64EncodedString(), previewBase64AtLimit(appending: "AAAA")] {
             await h.transport.setRead("chatContent", .object(["kind": .string("hologram"), "name": .string("large.bin"), "base64": .string(encoded)]))
             await #expect(throws: CompanionServiceError.self) { try await h.service.content(.file("large.bin"), target: h.target) }
         }

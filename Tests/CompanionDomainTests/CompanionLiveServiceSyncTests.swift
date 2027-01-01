@@ -406,12 +406,17 @@ import Testing
         #expect(await preview(.object(["kind": .string("hologram"), "name": .string("a.bin")])) == nil, "Unknown kinds keep a generic file preview")
         #expect(await preview(.object(["kind": .string("other")])) == unreadable)
         #expect(await preview(.object(["kind": .string("other"), "name": .string("a.bin"), "base64": .string("not base64!")])) == unreadable)
-        #expect(await preview(.object(["kind": .string("other"), "name": .string("a.bin"),
-                                       "base64": .string(String(repeating: "A", count: 12 * 1024 * 1024 + 4))]))
-                == "This file is too large to preview on your device. Open it on Fixture.")
-        // Within the encoded limit but over 8 MB once decoded.
+        func encodedPreview(_ encoded: String) async -> String? {
+            await preview(.object(["kind": .string("other"), "name": .string("a.bin"), "base64": .string(encoded)]))
+        }
+        // Exactly 12 MiB decodes to 9 MiB, so only the decoded-size check rejects it.
+        #expect(await encodedPreview(previewBase64AtLimit()) == unreadable)
+        // One excess byte is invalid Base64. Size must win before decoding, as with a whole extra quartet.
+        let tooLarge = "This file is too large to preview on your device. Open it on Fixture."
+        #expect(await encodedPreview(previewBase64AtLimit(appending: "A")) == tooLarge)
+        #expect(await encodedPreview(previewBase64AtLimit(appending: "AAAA")) == tooLarge)
         let decodedTooLarge = Data(count: 8 * 1024 * 1024 + 3).base64EncodedString()
-        #expect(await preview(.object(["kind": .string("other"), "name": .string("a.bin"), "base64": .string(decodedTooLarge)])) == unreadable)
+        #expect(await encodedPreview(decodedTooLarge) == unreadable)
         // The desktop's own "too large" flag is a preview, not an error.
         await harness.transport.setRead("chatContent", .object(["kind": .string("video"), "name": .string("a.mov"), "tooLarge": .bool(true)]))
         let flagged = try await harness.service.content(.file("a.mov"), target: harness.target)
