@@ -111,7 +111,10 @@ struct CompanionFinishedMergeTests {
         undefined.completedAt = nan
         let desktop = [run("a", minutesAgo: 10), undefined, run("b", minutesAgo: 30)]
         var agents = [exited("c", minutesAgo: 20), exited("d", minutesAgo: 5), exited("e", minutesAgo: 40)]
-        if local { agents[1].lastActivity = nan }
+        if local {
+            agents[0].lastActivity = nan
+            agents[2].lastActivity = nan
+        }
         var expected = desktop.map { ($0.target.agentID, $0.completedAt) }
         for agent in agents {
             let date = min(agent.lastActivity ?? now, now)
