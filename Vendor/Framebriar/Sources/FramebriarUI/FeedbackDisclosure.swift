@@ -12,12 +12,12 @@ public enum FeedbackDisclosure {
         if hasTelemetry {
             // Required disclosure (docs/telemetry.md): enrollment enables telemetry.
             let reports = sendsDiagnostics ? "Each report can include recent diagnostics, which you can switch off before sending. " : ""
-            return "Connecting also shares performance and diagnostic data with the developer: event names, counts, timings and error classes, designed not to include prompts, agent content, file paths or account details. Clearing enrollment stops it immediately. Feedback is shared only when you send it. \(reports)Review images for private information before sending."
+            return "Connecting also shares performance and diagnostic data with the developer, such as event names, counts, timings and error classes. Clearing enrollment stops it immediately. Feedback is shared only when you send it. \(reports)Review images for private information before sending."
         }
         if sendsDiagnostics {
-            return "Only feedback you choose to send is shared. Each report can include recent app diagnostics (event names, counts, timings and error categories), which you can switch off before sending. They are designed not to include prompts or agent content. Optional trace references can link a report to separately configured tracing. Review images for private information before sending."
+            return "Only feedback you choose to send is shared. Each report can include recent app diagnostics (event names, counts, timings and error categories), which you can switch off before sending. They are short fixed-format labels and numbers. Optional trace references can link a report to separately configured tracing. Review images for private information before sending."
         }
-        return "Only feedback you choose to send is shared. No prompts, agent content or logs are collected. Optional trace references can link a report to separately configured tracing. Review images for private information before sending."
+        return "Only feedback you choose to send is shared. Optional trace references can link a report to separately configured tracing. Review images for private information before sending."
     }
 
     // MARK: Reports saved under another enrollment
@@ -93,21 +93,137 @@ public enum FeedbackDisclosure {
     }
 
     public static let alwaysIncluded = "Every report includes your note, any image shown here, the app's identifier and build, iOS, touch input, the time, and random report and session IDs."
-    public static let diagnosticsMeaning = "Recent logs, listed above as diagnostics, are this app's event names, levels, times, counts, timings, error categories and random connection and trace IDs, recorded before this form opened. They are short fixed-format labels and numbers, not free text, and are designed not to include your messages or file paths. Turning the switch off also removes incident references, which are random IDs that link this report to other diagnostics."
+    public static let diagnosticsMeaning = "Recent logs, listed above as diagnostics, are this app's event names, levels, times, counts, timings, error categories and random connection and trace IDs, recorded before this form opened. Only short fixed-format labels and numbers are kept, and anything else is dropped. Turning the switch off also removes incident references, which are random IDs that link this report to other diagnostics."
 
     /// `diagnosticsMeaning` for a report with no `diagnostics` field, where the switch governs the telemetry excerpt.
-    public static let telemetryDiagnosticsMeaning = "Recent logs are this app's telemetry events: event names, counts, timings and error classes, designed not to include your messages or file paths. They aren't part of this report. Turning the switch off also removes any incident references, which are random IDs that link this report to other diagnostics."
+    public static let telemetryDiagnosticsMeaning = "Recent logs are this app's telemetry events, such as event names and timings. The app filters their text for common URL, email, credential and home-directory patterns. They aren't part of this report. Turning the switch off also removes any incident references, which are random IDs that link this report to other diagnostics."
 
-    /// What the app's own telemetry sends without asking, then what this report adds to it. The switch only
-    /// controls the second. `includeDiagnostics` means an excerpt goes out, which never happens for a report
-    /// carrying its own.
+    /// The old note, in the logs control's words. `FeedbackView` no longer uses it.
+    @available(*, deprecated, message: "Use logsControl(_:) or FeedbackDraft.logsControl(telemetry:checked:dataClasses:) for the wording and switch state.")
     public static func telemetryNote(enabled: Bool, excerptOnly: Bool, includeDiagnostics: Bool) -> String? {
         guard enabled else { return nil }
-        let automatic = excerptOnly ? "Nothing is sent automatically while you're enrolled. Logs stay on this device unless they go with a report you send."
-                                    : "While you're enrolled, this app automatically sends the developer performance and diagnostic data: event names, counts, timings and error classes. That happens whether or not you send a report, and this switch doesn't change it. Clearing enrollment stops it."
-        let added = includeDiagnostics ? "This report also sends a copy of the last five minutes of these events not yet delivered, labeled with its ID."
-                                       : "This report adds only a marker with its ID."
-        return automatic + " " + added
+        let facts = LogsFacts(attach: .excerpt, available: true, marker: true, automatic: excerptOnly ? .none : .whileEnrolled, dataClasses: LogsFacts.DataClass.sdkTelemetry, checked: includeDiagnostics)
+        return renderLogsControl(facts).explanation.joined(separator: " ")
+    }
+
+    // MARK: The logs control
+
+    /// `docs/feedback-copy-v1.json` `logs`, for the facts Swift has. `LogsControlTests` compares them.
+    enum LogsCopy {
+        static let addsExcerpt = "Recent events may already have been sent. This report also sends a copy of any that haven't, labeled with its ID. That copy may be empty."
+        static let addsExcerptOnly = "This report also sends a copy of recent events, labeled with its ID. That copy may be empty."
+        static let disabledSettingsOff = "Recent logs can't be sent because diagnostics are off in Settings."
+        static let disabledNotEnrolled = "Recent logs can't be sent until feedback is connected."
+        static let disabledUnavailable = "Recent logs can't be sent with this report right now."
+        static let automaticWhileEnrolled = "While you're connected, this app automatically sends the developer {dataClasses}. That happens whether or not you send a report."
+        static let automaticSeparateConsent = "Automatic diagnostics are a separate choice in Settings."
+        static let automaticNone = "This app isn't sending diagnostic data automatically."
+        static let automaticSwitch = "This switch doesn't change that."
+        static let addsMarker = "Whether or not this is on, a marker with this report's ID goes with your diagnostics."
+        static let markerStill = "A marker with this report's ID still goes with your diagnostics."
+        static let addsMarkerOnly = "This report also queues a marker with its ID for the developer."
+        static let sentences = ["addsExcerpt": addsExcerpt, "addsExcerptOnly": addsExcerptOnly, "disabledSettingsOff": disabledSettingsOff,
+                                "disabledNotEnrolled": disabledNotEnrolled, "disabledUnavailable": disabledUnavailable,
+                                "automaticWhileEnrolled": automaticWhileEnrolled, "automaticSeparateConsent": automaticSeparateConsent,
+                                "automaticNone": automaticNone, "automaticSwitch": automaticSwitch, "addsMarker": addsMarker, "markerStill": markerStill, "addsMarkerOnly": addsMarkerOnly]
+    }
+
+    /// What's true of this host now (`docs/feedback-composer-contract.md` section 4). The words say only these.
+    public struct LogsFacts: Sendable, Equatable {
+        /// What the box controls. `.reportDiagnostics` is Swift's own: under `.on` it's the report's own field,
+        /// which the summary and `diagnosticsMeaning` describe, so it adds no sentence here. Report lines
+        /// and replay have no Swift host, and aren't here.
+        public enum Attach: Sendable, Equatable { case excerpt, reportDiagnostics, none }
+        public enum UnavailableReason: String, Sendable, Equatable { case settingsOff = "settings-off", notEnrolled = "not-enrolled", unavailable }
+        public enum Automatic: String, Sendable, Equatable { case none, whileEnrolled = "while-enrolled", separateConsent = "separate-consent" }
+        /// In the order the sentence lists them.
+        public enum DataClass: String, Sendable, Equatable, CaseIterable {
+            case events, timings, errors, ids, gameplay, sizes, crashes, app
+            var words: String {
+                switch self {
+                case .events: "event names"
+                case .timings: "counts and timings"
+                case .errors: "error classes"
+                case .ids: "random session and connection IDs"
+                case .gameplay: "gameplay details"
+                case .sizes: "message and text sizes"
+                case .crashes: "crash and hang details"
+                case .app: "app and platform details"
+                }
+            }
+            /// What `Telemetry` sends by itself. `session.id` is on everything it sends. A host adding more says so
+            /// with `FeedbackModel(logsDataClasses:)`.
+            public static let sdkTelemetry: Set<DataClass> = [.events, .timings, .errors, .ids]
+        }
+        public var attach: Attach
+        public var available: Bool
+        /// Used only while not `available`. Claim `.settingsOff` only if that's really why.
+        public var unavailableReason: UnavailableReason
+        /// A marker with the report's ID goes to telemetry with the box unchecked.
+        public var marker: Bool
+        public var automatic: Automatic
+        /// With `.whileEnrolled`, must cover what the host really sends.
+        public var dataClasses: Set<DataClass>
+        /// The tester's choice. The result is never checked while it can't work.
+        public var checked: Bool
+        public init(attach: Attach = .none, available: Bool = false, unavailableReason: UnavailableReason = .unavailable, marker: Bool = false,
+                    automatic: Automatic = .none, dataClasses: Set<DataClass> = [], checked: Bool = true) {
+            self.attach = attach; self.available = available; self.unavailableReason = unavailableReason; self.marker = marker
+            self.automatic = automatic; self.dataClasses = dataClasses; self.checked = checked
+        }
+    }
+    public struct LogsControl: Sendable, Equatable {
+        public let shown: Bool, enabled: Bool, checked: Bool
+        public let label: String
+        /// Why it's off. Nil while it works or isn't shown.
+        public let reason: String?
+        public let explanation: [String]
+    }
+
+    /// The box and its words, as the browser's `logsControl`: a sentence appears only if its fact is true.
+    /// Never claims a report has complete logs, because an ordinary flush can have sent them already.
+    /// Throws `invalidInput` for `.whileEnrolled` with no `dataClasses`.
+    public static func logsControl(_ facts: LogsFacts) throws -> LogsControl {
+        if facts.automatic == .whileEnrolled && facts.dataClasses.isEmpty { throw FramebriarError.invalidInput }
+        return renderLogsControl(facts)
+    }
+
+    /// Without a telemetry instance the host's automatic behavior is unknown. Omit that sentence.
+    fileprivate static func renderLogsControl(_ facts: LogsFacts, hasTelemetry: Bool = true) -> LogsControl {
+        typealias Words = LogsCopy
+        let shown = facts.attach != .none, enabled = shown && facts.available, on = enabled && facts.checked
+        let offInSettings = shown && !enabled && facts.unavailableReason == .settingsOff
+        var explanation: [String] = []
+        var automaticSentence = true
+        switch facts.automatic {
+        case .whileEnrolled:
+            // Off in Settings can't also be sending automatically, so the two are never both said.
+            if offInSettings { automaticSentence = false; break }
+            var classes = LogsFacts.DataClass.allCases.filter(facts.dataClasses.contains).map(\.words)
+            let last = classes.removeLast() // Validated host facts or the SDK's nonempty defaults.
+            let list = classes.isEmpty ? last : classes.joined(separator: ", ") + " and " + last
+            explanation.append(Words.automaticWhileEnrolled.replacingOccurrences(of: "{dataClasses}", with: list))
+        case .separateConsent: explanation.append(Words.automaticSeparateConsent)
+        case .none:
+            if hasTelemetry { explanation.append(Words.automaticNone) }
+            automaticSentence = false
+        }
+        if shown && automaticSentence { explanation.append(Words.automaticSwitch) }
+        if on && facts.attach == .excerpt { explanation.append(facts.automatic == .none ? Words.addsExcerptOnly : Words.addsExcerpt) }
+        // Off in Settings or not connected, no marker goes, so neither says so. Any other box that can't be on still does.
+        if facts.marker && (enabled || facts.unavailableReason == .unavailable) {
+            if facts.automatic == .none || !shown { explanation.append(Words.addsMarkerOnly) }
+            else { explanation.append(enabled ? Words.addsMarker : Words.markerStill) }
+        }
+        var reason: String?
+        if shown && !enabled {
+            switch facts.unavailableReason {
+            case .settingsOff: reason = Words.disabledSettingsOff
+            case .notEnrolled: reason = Words.disabledNotEnrolled
+            case .unavailable: reason = Words.disabledUnavailable
+            }
+        }
+        return LogsControl(shown: shown, enabled: enabled, checked: on, label: diagnosticsToggle, reason: reason, explanation: explanation)
     }
 
     // MARK: Why Send is unavailable
@@ -185,11 +301,16 @@ public enum FeedbackReportDiagnostics: Sendable { case off, on }
 /// the switch only chooses whether the frozen capture goes out.
 public struct FeedbackDraft: Sendable {
     public let id: UUID
+    /// When this draft opened. Diagnostics take their time from it.
     public let openedAt: Date
+    /// The report's `capturedAt`. `openedAt`, unless an image carried over from an earlier draft.
+    public let capturedAt: Date
+    /// The report's `sessionId`, which goes with `capturedAt`.
+    public let sessionID: String
     /// Frozen at open, whatever the model's mode is later.
     public let reportDiagnosticsMode: FeedbackReportDiagnostics
-    /// Whether the composer shows the switch. `.off` has something to switch only when telemetry was enabled
-    /// at open. A composer that hides it passes `includeDiagnostics: false`, so nothing goes out unswitchable.
+    /// Whether the switch could work at open. Under `.off` this requires enabled telemetry.
+    /// Use `logsControl(telemetry:checked:dataClasses:)` for the current state, including a disabled switch.
     public let offersDiagnosticsSwitch: Bool
     /// Nil under `.off`, where nothing is captured.
     public let capturedDiagnostics: FeedbackDiagnostics?
@@ -208,10 +329,28 @@ public struct FeedbackDraft: Sendable {
         guard offersDiagnosticsSwitch else { return nil }
         return reportDiagnosticsMode == .on ? FeedbackDisclosure.diagnosticsMeaning : FeedbackDisclosure.telemetryDiagnosticsMeaning
     }
-    /// The telemetry note for this draft. Under `.on` the report carries the events, so telemetry gets only the marker.
+    /// The logs control for this draft now. `checked` is the tester's choice. The box works only where the
+    /// choice reaches this report. Telemetry can stop after `offersDiagnosticsSwitch` is frozen at open.
+    /// With no `telemetry` there's no sentence, because a host's own telemetry is beyond what the SDK knows.
+    /// This never says "off in Settings": the SDK can't tell. A host that knows calls `logsControl(_:)` itself.
+    /// - Parameter dataClasses: what automatic telemetry really contains. `FeedbackView` passes the model's.
+    public func logsControl(telemetry: Telemetry?, checked: Bool, dataClasses: Set<FeedbackDisclosure.LogsFacts.DataClass> = FeedbackDisclosure.LogsFacts.DataClass.sdkTelemetry) -> FeedbackDisclosure.LogsControl {
+        // Telemetry stopped while enrolled, by a dispose or a 403, isn't waiting for a connection.
+        let enabled = telemetry?.isEnabled == true
+        let enrolled = enabled || (telemetry?.isEnrolled ?? true)
+        var facts = FeedbackDisclosure.LogsFacts(attach: reportDiagnosticsMode == .on ? .reportDiagnostics : telemetry == nil ? .none : .excerpt,
+                                                 available: offersDiagnosticsSwitch && (reportDiagnosticsMode == .on || enabled),
+                                                 unavailableReason: enrolled ? .unavailable : .notEnrolled, marker: enabled, checked: checked)
+        if telemetry?.mode == .continuous && (enabled || !enrolled) {
+            facts.automatic = .whileEnrolled
+            facts.dataClasses = dataClasses.isEmpty ? FeedbackDisclosure.LogsFacts.DataClass.sdkTelemetry : dataClasses
+        }
+        return FeedbackDisclosure.renderLogsControl(facts, hasTelemetry: telemetry != nil)
+    }
+    @available(*, deprecated, message: "Use logsControl(telemetry:checked:dataClasses:) for the wording and switch state.")
     public func telemetryNote(telemetry: Telemetry?, includeDiagnostics: Bool) -> String? {
-        FeedbackDisclosure.telemetryNote(enabled: telemetry?.isEnabled == true, excerptOnly: telemetry?.mode == .excerptOnly,
-                                         includeDiagnostics: reportDiagnosticsMode == .off && includeDiagnostics)
+        guard telemetry?.isEnabled == true else { return nil }
+        return logsControl(telemetry: telemetry, checked: reportDiagnosticsMode == .off && includeDiagnostics).explanation.joined(separator: " ")
     }
     /// - Parameter screenshotLeftOut: an image is attached and unchecked. `hasScreenshot` is false then.
     public func summary(notes: String, hasScreenshot: Bool, includeDiagnostics: Bool, screenshotLeftOut: Bool = false) -> String {
@@ -220,12 +359,12 @@ public struct FeedbackDraft: Sendable {
     }
     /// The same frozen captures under a new report ID.
     func withNewID() -> FeedbackDraft {
-        FeedbackDraft(id: UUID(), openedAt: openedAt, reportDiagnosticsMode: reportDiagnosticsMode, offersDiagnosticsSwitch: offersDiagnosticsSwitch,
+        FeedbackDraft(id: UUID(), openedAt: openedAt, capturedAt: capturedAt, sessionID: sessionID, reportDiagnosticsMode: reportDiagnosticsMode, offersDiagnosticsSwitch: offersDiagnosticsSwitch,
                       capturedDiagnostics: capturedDiagnostics, incident: incident, enrollmentRef: enrollmentRef)
     }
     /// The same report for the same inputs: a save retried after a failure keeps its ID and time.
     public func report(configuration: Configuration, notes: String, screenshotPNG: Data?, includeDiagnostics: Bool) throws -> ReviewedFeedback {
-        try ReviewedFeedback(configuration: configuration, notes: notes, reviewedScreenshotPNG: screenshotPNG, id: id, capturedAt: openedAt,
-                             incident: includeDiagnostics ? incident : nil, diagnostics: diagnostics(included: includeDiagnostics))
+        try ReviewedFeedback(configuration: configuration, notes: notes, reviewedScreenshotPNG: screenshotPNG, id: id, capturedAt: capturedAt,
+                             incident: includeDiagnostics ? incident : nil, sessionID: sessionID, diagnostics: diagnostics(included: includeDiagnostics))
     }
 }

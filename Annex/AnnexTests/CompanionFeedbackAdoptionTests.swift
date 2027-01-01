@@ -28,10 +28,11 @@ import FramebriarUI
 
     // Serialized by the real v0.7.1 bb9b614292e54e4a4d0e9a764f9cbc47b7fc1981 adapter.
     // Synthetic credentials and PNG-signature bytes only; no device Keychain or live service.
+    // The bound report's retry time is 24 h after the test clock: the SDK never schedules later, and 0.12 refuses it.
     @Test func v071PersistedIdentityBoundAndHeldQueueSurviveUpgrade() async throws {
         let encoder = JSONEncoder(); encoder.outputFormatting = [.sortedKeys]
         let enrollmentJSON = #"{"enrolled":true,"enrollmentRef":"v071-current","expiresAt":821692800,"notice":"disconnected","refreshToken":"rrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrr"}"#
-        let queueJSON = #"[{"attempts":2,"blocked":false,"enrollmentRef":"v071-current","feedback":{"buildSHA":"abcdef0","capturedAt":815472773.194344,"gameID":"go-adoption-fixture","id":"F2143F44-AEA4-4E21-82A5-047223DAF497","notes":"v071 bound","screenshotPNG":"iVBORw0KGgoB","sessionID":"43b84639-e15a-4551-beaa-7976277b0b55"},"heldForEnrollment":false,"nextAttemptAt":821692800},{"attempts":0,"blocked":true,"enrollmentRef":"v071-previous","feedback":{"buildSHA":"abcdef0","capturedAt":815472773.196141,"gameID":"go-adoption-fixture","id":"68710BEA-CDFE-4D5B-AC92-3823AC3540EC","notes":"v071 held","sessionID":"43b84639-e15a-4551-beaa-7976277b0b55"},"heldForEnrollment":true,"nextAttemptAt":-63114076800}]"#
+        let queueJSON = #"[{"attempts":2,"blocked":false,"enrollmentRef":"v071-current","feedback":{"buildSHA":"abcdef0","capturedAt":815472773.194344,"gameID":"go-adoption-fixture","id":"F2143F44-AEA4-4E21-82A5-047223DAF497","notes":"v071 bound","screenshotPNG":"iVBORw0KGgoB","sessionID":"43b84639-e15a-4551-beaa-7976277b0b55"},"heldForEnrollment":false,"nextAttemptAt":815558400},{"attempts":0,"blocked":true,"enrollmentRef":"v071-previous","feedback":{"buildSHA":"abcdef0","capturedAt":815472773.196141,"gameID":"go-adoption-fixture","id":"68710BEA-CDFE-4D5B-AC92-3823AC3540EC","notes":"v071 held","sessionID":"43b84639-e15a-4551-beaa-7976277b0b55"},"heldForEnrollment":true,"nextAttemptAt":-63114076800}]"#
         let record = try JSONDecoder().decode(EnrollmentRecord.self, from: Data(enrollmentJSON.utf8))
         let original = try JSONDecoder().decode([QueuedFeedback].self, from: Data(queueJSON.utf8))
         let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)

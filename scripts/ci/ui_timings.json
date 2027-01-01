@@ -499,7 +499,7 @@
   "FeedbackDiagnosticsWireUITests": {
    "testEarlyHighlightEndOpensTextOnlyWithoutReusingPixels": [24.3, 48, 22.0, 24.3, 26.3, 0.0],
    "testEditorUploadsFourInksAndDestructiveOpaqueRedaction": [68.6, 50, 60.1, 67.9, 74.3, 0.7],
-   "testEnrollmentChangeKeepsNotesAndImageButNewSendUsesOffAndFreshIncidentBytes": [68.0, 49, 61.8, 67.2, 74.5, 0.8],
+   "testEnrollmentChangeKeepsNotesImageAndItsIncidentAndNewSendUsesOff": [68.0, 49, 61.8, 67.2, 74.5, 0.8],
    "testExcludeEditedScreenshotSendsNoMediaAndReincludeKeepsImage": [64.5, 49, 59.0, 62.7, 71.5, 1.8],
    "testFailedSaveRetryKeepsFlattenedPixelsAndDraftID": [57.0, 50, 49.9, 56.3, 60.3, 0.7],
    "testLargestTypeAttachmentIsReachableAndOpensEditor": [41.6, 49, 37.4, 40.1, 42.9, 1.5],

@@ -19,6 +19,8 @@ public struct FeedbackScreenshotEditor: View {
     private let editsAreFinal: Bool
     private let onDone: @MainActor (Data, [ScreenshotMark]) -> Void
     private let onCancel: @MainActor () -> Void
+    @Environment(\.verticalSizeClass) private var verticalSizeClass
+    @State private var hintHeight: CGFloat = 0
     @State private var image: CGImage?
     @State private var marks: [ScreenshotMark]
     @State private var tool = Tool.move
@@ -96,7 +98,14 @@ public struct FeedbackScreenshotEditor: View {
             }
             .pickerStyle(.segmented).disabled(flattening).accessibilityIdentifier("framebriar-editor-tool")
             if tool == .pen { inkPicker }
-            Text(FeedbackDisclosure.editorHint(tool)).font(.caption).accessibilityIdentifier("framebriar-editor-hint")
+            // Laid out whole, so the canvas can't squeeze the caveat off the end. A short window scrolls it instead.
+            ScrollView {
+                Text(FeedbackDisclosure.editorHint(tool)).font(.caption).frame(maxWidth: .infinity, alignment: .leading)
+                    .accessibilityIdentifier("framebriar-editor-hint")
+                    .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { hintHeight = $0 }
+            }
+            .scrollBounceBehavior(.basedOnSize).scrollIndicators(.visible)
+            .frame(height: verticalSizeClass == .compact ? min(hintHeight, 56) : hintHeight)
             Button("Clear edits", role: .destructive) { confirmClear = true }
                 .disabled(marks.isEmpty || flattening).accessibilityIdentifier("framebriar-editor-clear")
             if let problem { Text(problem).font(.caption).foregroundStyle(.red).accessibilityIdentifier("framebriar-editor-error") }

@@ -243,7 +243,7 @@ import Darwin
         let config = try Configuration(gameID: "scene-fixture")
         let fileStore = try FileFeedbackStore(directory: directory)
         try fileStore.save([
-            QueuedFeedback(feedback: ReviewedFeedback(configuration: config, notes: "Queued scene fixture"), nextAttemptAt: Date(timeIntervalSince1970: 4_000_000_000), enrollmentRef: "scene-enrollment"),
+            QueuedFeedback(feedback: ReviewedFeedback(configuration: config, notes: "Queued scene fixture"), nextAttemptAt: Date().addingTimeInterval(3600), enrollmentRef: "scene-enrollment"),
             QueuedFeedback(feedback: ReviewedFeedback(configuration: config, notes: "Held scene fixture"), blocked: true, enrollmentRef: "previous-enrollment", heldForEnrollment: true)
         ], scope: config.storageScope)
         let queueFile = try XCTUnwrap(FileManager.default.contentsOfDirectory(at: directory, includingPropertiesForKeys: nil).first)
@@ -788,7 +788,7 @@ import Darwin
             let first = try ReviewedFeedback(configuration: config, notes: "Synthetic queued before upgrade")
             let held = try ReviewedFeedback(configuration: config, notes: "Synthetic held before upgrade")
             try store.save([
-                QueuedFeedback(feedback: first, attempts: 3, nextAttemptAt: Date(timeIntervalSince1970: 4_000_000_000), enrollmentRef: "scene-enrollment"),
+                QueuedFeedback(feedback: first, attempts: 3, nextAttemptAt: Date().addingTimeInterval(3600), enrollmentRef: "scene-enrollment"),
                 QueuedFeedback(feedback: held, attempts: 2, blocked: true, enrollmentRef: "previous-enrollment", heldForEnrollment: true)
             ], scope: config.storageScope)
             drafts.save([target: text])

@@ -12,6 +12,8 @@ import Framebriar
     public let telemetry: Telemetry?
     /// The mode for drafts opened without their own. Each draft keeps the mode it opened with.
     public let reportDiagnostics: FeedbackReportDiagnostics
+    /// What this app's automatic telemetry really contains, for the logs switch's words.
+    public let logsDataClasses: Set<FeedbackDisclosure.LogsFacts.DataClass>
     /// True while a `FeedbackView` for this model is on screen, however it was presented.
     public private(set) var isComposerOpen = false
     private var openComposers = 0
@@ -23,11 +25,13 @@ import Framebriar
     ///   - diagnosticsProvider: synchronous, no I/O; runs once when a composer opens under `.on`. Without
     ///     one, the `telemetry` ring is used if there is one. Nil, a throw or unusable output never block Send.
     ///   - reportDiagnostics: `.off` keeps the `diagnostics` field off the wire and runs no capture.
+    ///   - logsDataClasses: must cover what your telemetry really sends. Nil or empty uses `Telemetry`'s own.
     public init(client: Client, telemetry: Telemetry? = nil, incidentProvider: @escaping @MainActor () -> FeedbackIncident? = { nil },
                 diagnosticsProvider: (@MainActor () throws -> FeedbackDiagnostics?)? = nil, reportDiagnostics: FeedbackReportDiagnostics = .off,
-                now: @escaping @MainActor () -> Date = { Date() }) {
+                logsDataClasses: Set<FeedbackDisclosure.LogsFacts.DataClass>? = nil, now: @escaping @MainActor () -> Date = { Date() }) {
         self.client = client; self.telemetry = telemetry; self.incidentProvider = incidentProvider
         self.diagnosticsProvider = diagnosticsProvider; self.reportDiagnostics = reportDiagnostics; self.now = now
+        self.logsDataClasses = logsDataClasses.flatMap { $0.isEmpty ? nil : $0 } ?? FeedbackDisclosure.LogsFacts.DataClass.sdkTelemetry
     }
     public func snapshotIncident() -> FeedbackIncident? { incidentProvider() }
     public func update() async { status = await client.status() }
@@ -90,15 +94,22 @@ import Framebriar
     /// something that opens feedback, runs no provider and captures nothing.
     /// - Parameter reportDiagnostics: the mode for this draft only. Nil uses the model's. Never changes the model.
     public func openDraft(reportDiagnostics: FeedbackReportDiagnostics? = nil) -> FeedbackDraft {
+        openDraft(reportDiagnostics: reportDiagnostics, carrying: nil)
+    }
+    /// - Parameter carrying: a draft whose image is staying. Its provenance stays with those pixels, so this
+    ///   captures no incident. Diagnostics still follow the new draft's mode, with their own window and time.
+    private func openDraft(reportDiagnostics: FeedbackReportDiagnostics?, carrying: FeedbackDraft?) -> FeedbackDraft {
         let at = now(), ref = client.enrollmentSignal.enrollmentRef, mode = reportDiagnostics ?? self.reportDiagnostics
+        let sessionID = carrying?.sessionID ?? FramebriarSession.id
         let offersSwitch = mode == .on || telemetry?.isEnabled == true
         func draft(_ captured: FeedbackDiagnostics?, _ incident: FeedbackIncident?) -> FeedbackDraft {
-            FeedbackDraft(id: UUID(), openedAt: at, reportDiagnosticsMode: mode, offersDiagnosticsSwitch: offersSwitch,
-                          capturedDiagnostics: captured, incident: incident, enrollmentRef: ref)
+            FeedbackDraft(id: UUID(), openedAt: at, capturedAt: carrying?.capturedAt ?? at, sessionID: sessionID,
+                          reportDiagnosticsMode: mode, offersDiagnosticsSwitch: offersSwitch, capturedDiagnostics: captured,
+                          incident: incident, enrollmentRef: ref)
         }
-        guard !capturing else { return draft(mode == .on ? .unavailable(at: at) : nil, nil) }
+        guard !capturing else { return draft(mode == .on ? .unavailable(at: at) : nil, carrying?.incident) }
         capturing = true; defer { capturing = false }
-        return draft(mode == .on ? captureDiagnostics(at: at) : nil, incidentProvider())
+        return draft(mode == .on ? captureDiagnostics(at: at) : nil, carrying == nil ? incidentProvider() : carrying?.incident)
     }
     private func captureDiagnostics(at: Date) -> FeedbackDiagnostics {
         var captured: FeedbackDiagnostics
@@ -120,7 +131,7 @@ import Framebriar
     /// The local commit. When this returns, the report survives a crash or relaunch. Sends nothing.
     /// A store that replaces its file and then fails counts as saved, when reading it back finds this report.
     /// So a `storage` throw means the read-back disagreed or couldn't read, which doesn't prove nothing was
-    /// saved. Pass any throw to `recovery(after:for:)` for the draft to use next and what to tell the user.
+    /// saved. Pass any throw to `recovery(after:for:carriesImage:)` for the draft to use next and what to tell the user.
     public func save(_ draft: FeedbackDraft, notes: String, screenshotPNG: Data?, includeDiagnostics: Bool) async throws -> ReviewedFeedback {
         guard !working else { throw FramebriarError.busy }
         working = true; defer { working = false }
@@ -133,12 +144,15 @@ import Framebriar
     /// What a composer does after `save` throws. The note and image stay with the composer, and nothing
     /// goes out until the next Send. Keeps the same ID, so editing and sending again after a failed save
     /// doesn't conflict, except where that ID can't be used:
-    /// - `enrollmentChanged`: that draft can never send, so this opens a new one with new captures.
+    /// - `enrollmentChanged`: that draft can never send, so this opens a new one with a new ID and the new
+    ///   enrollment. A retained image keeps its `capturedAt`, session and incident even when unchecked.
+    ///   Pass `carriesImage: false` for fresh values when the composer holds no image.
+    ///   Diagnostics always follow the new draft's mode.
     /// - `conflict`: different contents are already committed under that ID and stay as they are, so this
     ///   moves to a new ID with the same frozen captures, and the notice says both may be delivered.
-    public func recovery(after error: any Error, for draft: FeedbackDraft) -> (draft: FeedbackDraft, notice: String) {
+    public func recovery(after error: any Error, for draft: FeedbackDraft, carriesImage: Bool = true) -> (draft: FeedbackDraft, notice: String) {
         switch error as? FramebriarError {
-        case .enrollmentChanged: (openDraft(), FeedbackDisclosure.enrollmentChangedNotice)
+        case .enrollmentChanged: (openDraft(reportDiagnostics: nil, carrying: carriesImage ? draft : nil), FeedbackDisclosure.enrollmentChangedNotice)
         case .conflict: (draft.withNewID(), FeedbackDisclosure.saveConflictNotice)
         default: (draft, FeedbackDisclosure.detail(.needsAttention(Self.notSaved(error))))
         }
@@ -155,7 +169,7 @@ import Framebriar
         }
         return outcome
     }
-    /// `save` then `deliver`. A failed save comes back as `needsAttention`. Use `save` and `recovery(after:for:)` to recover from a conflict, which this can't.
+    /// `save` then `deliver`. A failed save comes back as `needsAttention`. Use `save` and `recovery(after:for:carriesImage:)` to recover from a conflict, which this can't.
     public func send(_ draft: FeedbackDraft, notes: String, screenshotPNG: Data?, includeDiagnostics: Bool) async -> FeedbackDeliveryOutcome {
         do {
             let report = try await save(draft, notes: notes, screenshotPNG: screenshotPNG, includeDiagnostics: includeDiagnostics)

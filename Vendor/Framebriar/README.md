@@ -25,6 +25,12 @@ verifying file hashes; there is no remote SPM package, tag, API deployment or ru
 
 ## App-lifetime setup
 
+> **Use one `Client` and one `FeedbackModel` per endpoint/game scope per process.** Create them at app level and share them across scenes. Each client keeps its own queue and enrollment in memory. The SDK provides no guard against a second client.
+>
+> With two clients sharing stores, either can overwrite the other's queued reports. One can keep sending under an old enrollment after the tester disconnects or accepts a new invitation through the other. Even a failed refresh can write a cleared credential back to disk. A surviving report still carries its enrollment reference and is held on relaunch if that reference differs.
+>
+> `TwoClientsTests` demonstrates these unsupported cases with in-memory stores and fake transports.
+
 Use the actual **server-approved game ID** for the mobile product. Do not infer enrollment scope from the bundle identifier or reuse a desktop invitation without owner confirmation. `buildSHA` is a real 7–40 lowercase hexadecimal source revision, or `nil`, never an app version. Storage scope is endpoint + game, stable across build upgrades.
 
 ```swift
@@ -87,7 +93,7 @@ Without optional incident references or [report diagnostics](#report-diagnostics
 
 Ten reports, 32 MiB total media, 8 MiB per PNG, 16 KiB per report metadata and 64 KiB per report for diagnostics. Full queues reject the new submission without evicting another report. Notes are limited to 2,000 UTF-16 code units. The atomic JSON file includes bounded base64 image data and is held in a private, backup-excluded directory with complete iOS file protection. Do not place it in a shared container. No migration from browser/Godot/desktop stores is attempted.
 
-The host must own one Client per endpoint/game scope. Store implementations are synchronous atomic operations; do not share these default stores across clients, processes or app extensions. Inject `HTTPTransport`, `EnrollmentStore`, `FeedbackStore`, and a clock for deterministic tests. Storage corruption or locked storage throws without resetting data. When device unlock restores storage, retry initialization; never replace a failed store with an empty one.
+The host must own [one `Client` per endpoint/game scope](#app-lifetime-setup). Store implementations are synchronous atomic operations; do not share these default stores across clients, processes or app extensions. Inject `HTTPTransport`, `EnrollmentStore`, `FeedbackStore`, and a clock for deterministic tests. Storage corruption or locked storage throws without resetting data. When device unlock restores storage, retry initialization; never replace a failed store with an empty one.
 
 Reports do not age out locally. Transient errors retain the report, increment a saturated attempt counter, and use exponential backoff capped at five minutes, respecting `Retry-After` up to one day (quota minimum one minute). There is no busy-loop or unbounded request burst: at most ten reports per pass; service/network/access outages stop that pass. Permanent rejection/conflict retains and marks the report blocked. `clearQueuedFeedback()` is an explicit destructive local action; it does not delete server data or enrollment. No automatic maximum-age deletion or silent eviction occurs.
 
@@ -99,7 +105,7 @@ Idempotency is bounded by the server's retention window. Retry the same immutabl
 
 A report never delivers under a different enrollment than it was saved under. The full contract, including what happens on a downgrade, is in [docs/general-feedback-v2.md](../../docs/general-feedback-v2.md#reports-and-enrollment-changes). **TestFlight users can downgrade**, and the Swift limit there matters: once an older build saves its queue, reports that were held stay blocked after you upgrade again and can't be released, only cleared.
 
-`FeedbackView` handles a changed enrollment: it keeps the note and image, recaptures, updates the Included summary, shows a notice, and waits for a new Send. `EnrollmentView` shows the held count with Send and Clear actions. For a custom screen, `FeedbackModel` does everything those do:
+`FeedbackView` handles a changed enrollment: it keeps the note, image and capture details, updates the Included summary, shows a notice, and waits for a new Send. `EnrollmentView` shows the held count with Send and Clear actions. For a custom screen, `FeedbackModel` does everything those do:
 
 ```swift
 let status = model.status                // heldForEnrollment, heldBytes, releaseToken, clearToken
@@ -108,7 +114,7 @@ let result = await model.releaseHeldReports(releaseToken: confirmedToken)  // re
 let cleared = await model.clearHeldReports(clearToken: confirmedClearToken) // cleared, remaining, failed, code; works unenrolled
 ```
 
-- `FeedbackModel.save` throws `FramebriarError.enrollmentChanged` (`.code == "enrollment-changed"`), and `send` returns `.needsAttention(.enrollmentChanged)`. Nothing was saved and that draft can't send again. Call `openDraft()` for a new ID and new captures, then wait for a new Send.
+- `FeedbackModel.save` throws `FramebriarError.enrollmentChanged` (`.code == "enrollment-changed"`), and `send` returns `.needsAttention(.enrollmentChanged)`. Nothing was saved and that draft can't send again. Call `recovery(after:for:carriesImage:)` for a new ID under the new enrollment, then wait for a new Send. A retained image keeps its `capturedAt`, session and incident, even if unchecked. Diagnostics follow the new draft's mode. Pass `carriesImage: false` for fresh values when the composer has no image.
 - `.needsAttention(.heldForEnrollment)`: saved under a previous enrollment and not sent.
 - `result.code` is `"stale-release"`, `"not-enrolled"` or nil. `released` doesn't mean delivered.
 - `cleared.code` is `"stale-release"` or nil. A stale or nil `clearToken` removes nothing, and `status` then has the new count and token to ask again. It's there while unenrolled, when `releaseToken` is nil. `EnrollmentView` handles this.
@@ -116,7 +122,7 @@ let cleared = await model.clearHeldReports(clearToken: confirmedClearToken) // c
 
 `AttentionReason` gained two cases and stays a plain enum, so an exhaustive `switch` surfaces them at compile time.
 
-**Testing your host.** `Client` takes an in-memory `EnrollmentStore` and `FeedbackStore` and a fake `HTTPTransport`, as in `Tests/FramebriarTests/HeldReportsTests.swift`. Enqueue, then connect again to get a held report. Pass an old token for `stale-release`, disconnect for `not-enrolled`, and make the store's `save` throw after one call for a partial release. Shapes are in `Tests/FramebriarTests/Fixtures/held-reports-v1.json`.
+**Testing your host.** `Client` takes an in-memory `EnrollmentStore` and `FeedbackStore` and a fake `HTTPTransport`, as in `Tests/FramebriarTests/HeldReportsTests.swift`. Enqueue, then connect again to get a held report. Pass an old token for `stale-release`, disconnect for `not-enrolled`, and make the store's `save` throw after one call for a partial release. Shapes are in the Framebriar repository's `tests/fixtures/held-reports-v1.json`. A vendored `adapters/swift` doesn't include it, so run this package's own tests from a full checkout.
 
 ## Validation
 
@@ -131,9 +137,13 @@ The Swift tests use synthetic credentials, injected clocks and in-memory transpo
 
 ## The composer
 
-`FeedbackView` is one screen: notes, the image with Replace and Remove and tap to edit, a summary of what will be sent, one switch for diagnostics, and **Send** in the top bar. The summary and switch are pinned below the form, except at accessibility text sizes and in a short window, where they're the form's first section so they can't cover most of the screen. There is no review step: the Send tap is the consent. Shake and screenshot triggers only open it. While Send is unavailable, a line at the top says why.
+`FeedbackView` is one screen: notes, the image with Replace and Remove and tap to edit, a summary of what will be sent, one switch for diagnostics, and **Send** in the top bar. The summary and switch are pinned below the form, except at accessibility text sizes and in a short window, where they're the form's first section so they can't cover most of the screen. There is no review step: the Send tap is the consent. Shake and screenshot triggers only open it. While Send is unavailable, a line at the top says why. In a short window, notices scroll within 60 pt and the editor hint scrolls within 56 pt so the Redact caveat remains reachable.
 
 The summary is built from the values that go on the wire, for example `Included: note · screenshot · recent diagnostics (12 events)`. Every statement the composer makes about content or delivery lives in [`FeedbackDisclosure.swift`](Sources/FramebriarUI/FeedbackDisclosure.swift), so that's the one file to review.
+
+**The logs switch** uses `FeedbackDraft.logsControl(telemetry:checked:dataClasses:)`. An ordinary flush may have already sent recent events, so the excerpt can be empty. If telemetry stops while the composer is open, the excerpt switch turns off, becomes disabled and explains why. The tester's choice returns if telemetry recovers. A report with its own diagnostics keeps a working switch.
+
+For a custom composer, use the displayed control's `checked` value for the summary, save and delivery. Only a host that knows diagnostics are off in Settings should pass `.settingsOff` to `FeedbackDisclosure.logsControl(_:)`. Supply `logsDataClasses:` to `FeedbackModel` with the full set of categories your automatic telemetry sends. For example, use `FeedbackDisclosure.LogsFacts.DataClass.sdkTelemetry.union([.sizes, .crashes, .app])` if you also send sizes, crashes and app details. The default covers event names, counts, timings, error classes and random IDs.
 
 After Send:
 
@@ -149,13 +159,13 @@ After Send:
 | `.needsAttention(.accessRequired)` | Needs attention | Kept. Needs a new invitation |
 | `.needsAttention(.rejected)` | Needs attention | Kept and marked blocked until cleared |
 | `.needsAttention(.heldForEnrollment)` | Needs attention | Saved under a previous enrollment and not sent. Kept until the user sends or clears it from the enrollment screen |
-| `.needsAttention(.enrollmentChanged)` | Needs attention | Not saved. The composer keeps the note and image, recaptures, and waits for a new Send |
+| `.needsAttention(.enrollmentChanged)` | Needs attention | Not saved. The composer keeps the note, image and capture details and waits for a new Send |
 | `.needsAttention(.storageFull)`, `(.invalidReport)`, `(.notEnrolled)`, `(.busy)` | An error in the composer | Not saved. The draft is still open |
 | `.needsAttention(.storageUnavailable)` | An error in the composer | Unconfirmed: the store failed, and reading it back didn't find this report or couldn't read. The draft is still open, and the message says a copy could still send |
 
 There is no background delivery in this release. A saved report waits for the host's foreground `tick()`.
 
-A custom composer can use the same parts: `model.openDraft()` once when it opens, `draft.summary(...)`, then `model.save(...)` and `model.deliver(...)`, or `model.send(...)` for both. After `save` throws, `model.recovery(after:for:)` returns the draft to use next and the message to show.
+A custom composer can use the same parts: `model.openDraft()` once when it opens, `draft.summary(...)`, then `model.save(...)` and `model.deliver(...)`, or `model.send(...)` for both. After `save` throws, `model.recovery(after:for:carriesImage:)` returns the draft to use next and the message to show.
 
 ### Editing the screenshot
 
@@ -181,7 +191,7 @@ The source and marks are never in `FeedbackDraft`, `ReviewedFeedback`, the queue
 - **When it's available.** Only while composing with the image included: not during the local save, and not after commit. Diagnostics stay frozen at open, and editing doesn't recapture them.
 - **Shakes** do nothing while the editor is on screen: no second composer, and no capture of the editor.
 
-**When there's no image**, the composer still opens text-only, and a note sends as usual. **Add screenshot** picks from Photos. To say why a capture is missing, pass `screenshotUnavailable: .secureField` or `.failed`. `FeedbackShakeEvent.screenshotUnavailable` carries this for a shake, and an `initialScreenshotPNG` that can't be used counts as `.failed`. Leave it nil when capture is simply off.
+**When there's no image**, the composer still opens text-only, and a note sends as usual. **Add screenshot** picks from Photos. A photo is imported the way it's displayed, so a rotated or mirrored one arrives upright, without its metadata; one over the report limits is refused, not shrunk. To say why a capture is missing, pass `screenshotUnavailable: .secureField` or `.failed`. `FeedbackShakeEvent.screenshotUnavailable` carries this for a shake, and an `initialScreenshotPNG` that can't be used counts as `.failed`. Leave it nil when capture is simply off.
 
 A custom composer can present the same view, and follows the same rule by holding the source and marks itself:
 
@@ -206,10 +216,10 @@ After any failed save the client reads the store back. If it holds exactly the q
 | What failed | State | Editing and sending again |
 |---|---|---|
 | The write, before anything changed | Disk and memory unchanged, and `save` throws | Same ID, the latest image, no conflict |
-| After the file was replaced, then the store threw, and the read-back matches | Saved. `save` returns and the composer moves on to sending those bytes | No editable state is left over the copy. A custom composer's same-ID edit gets `.conflict`, and `recovery(after:for:)` moves to a new ID. Once delivered, it gets `.needsAttention(.rejected)` from the service's 409 |
+| After the file was replaced, then the store threw, and the read-back matches | Saved. `save` returns and the composer moves on to sending those bytes | No editable state is left over the copy. A custom composer's same-ID edit gets `.conflict`, and `recovery(after:for:carriesImage:)` moves to a new ID. Once delivered, it gets `.needsAttention(.rejected)` from the service's 409 |
 | The same, and the read-back couldn't read | `save` throws. The copy is on disk but not in memory, so this process won't send it | Same ID. That whole-queue write replaces the unacknowledged copy, so only the latest image reaches the service |
 | **The same, with no later successful save, then a relaunch** | **The earlier bytes load and send, even if the user went on to redact.** The message warned of this | The composer is gone, so nothing to edit |
-| The same, with a draft ID still held across the relaunch and different contents | The loaded copy is committed | `FramebriarError.conflict`, and the committed bytes stay. `recovery(after:for:)` moves to a new ID with the same frozen captures and says both may be delivered. Nothing goes out until the next Send |
+| The same, with a draft ID still held across the relaunch and different contents | The loaded copy is committed | `FramebriarError.conflict`, and the committed bytes stay. `recovery(after:for:carriesImage:)` moves to a new ID with the same frozen captures and says both may be delivered. Nothing goes out until the next Send |
 | The write landed different contents (a partial store, or a file from elsewhere) | Not committed, `save` throws, and memory doesn't adopt them | A later successful save rewrites the queue from memory, replacing them. After a relaunch first, they load as committed and a same-ID edit conflicts |
 | The delivery record, after the service confirmed | If it landed and reads back, `.sent`. Otherwise the report stays queued and it's `.deliveryUnconfirmed`, never `.sent` | The next pass resends the same bytes, and the service recognizes them |
 
@@ -238,13 +248,13 @@ let feedback = FeedbackModel(client: client, telemetry: telemetry, diagnosticsPr
 |---|---|---|
 | `diagnostics` field | Never present, in any switch position | Always present: one of the states below |
 | Provider and ring | Not read for the report | Read once, at open |
-| Switch | Shown only if telemetry is enabled at open. It governs the telemetry excerpt and incident references. When hidden, neither goes out | Always shown. It governs the field and incident references |
-| Telemetry | Excerpt when the switch is on, marker when it's off | Marker only, whatever the switch says. The report already carries the events |
+| Switch | Shown when a telemetry instance exists. It controls the excerpt and incident references only if telemetry was enabled at open and is still enabled | Always shown. It governs the field and incident references |
+| Telemetry | While enabled, queues a marker and adds an excerpt if checked | While enabled, queues only a marker. The report carries its own diagnostics |
 | Summary | Doesn't mention diagnostics | States what the field holds |
 
 `FeedbackDraft.reportDiagnosticsMode` is frozen at `openDraft()`, and a saved report keeps its bytes, so retries, relaunches and held-report release send the same thing whatever the model's mode is later. `capturedDiagnostics` and `diagnostics(included:)` are nil under `.off`.
 
-**One draft, on purpose.** `openDraft(reportDiagnostics:)` and `FeedbackView(model:initialScreenshotPNG:onClose:reportDiagnostics:)` set the mode for one draft, and never change the model, for a test build that turns the field on before the default changes. `FeedbackView` applies it only to the first draft it opens. If the enrollment changes while it's open, the new draft uses the model's mode, so a test authorization doesn't carry across enrollments: to send `.on` again, present a new composer with the argument. A custom composer does the same, and honors `draft.offersDiagnosticsSwitch` by passing `includeDiagnostics: false` when it's false. `sendsDiagnostics` and `EnrollmentView` describe the model's mode, not an override.
+**One draft, on purpose.** `openDraft(reportDiagnostics:)` and `FeedbackView(model:initialScreenshotPNG:onClose:reportDiagnostics:)` set the mode for one draft, and never change the model, for a test build that turns the field on before the default changes. `FeedbackView` applies it only to the first draft it opens. If the enrollment changes while it's open, the new draft uses the model's mode, so a test authorization doesn't carry across enrollments: to send `.on` again, present a new composer with the argument. A custom composer does the same and passes the displayed logs control's `checked` value as `includeDiagnostics`. `sendsDiagnostics` and `EnrollmentView` describe the model's mode, not an override.
 
 Under `.on`, the provider runs on the main actor, once, when a composer opens. It must be synchronous and do no I/O. The result is frozen and stored with the queued report, so every retry, including after a relaunch, sends the same bytes. The switch only chooses whether the frozen capture goes out; it never runs the provider again. A reentrant `openDraft()` while the provider runs (say a provider that synchronously notifies something that opens feedback) gets an empty `unavailable` draft and doesn't call the provider again.
 
@@ -349,7 +359,7 @@ Source-compatible: `FeedbackView(model:initialScreenshotPNG:)`, `ReviewedFeedbac
 
 The optional `FeedbackIncident` value follows `docs/incident-correlation-v1.md`. It holds only bounded trace/span references, opaque process/socket IDs and an optional logical tracing-destination UUID. It never configures or exports telemetry. The service may use a different backend from the phone and host.
 
-Pass a synchronous main-actor provider to `FeedbackModel(client:incidentProvider:)`. `FeedbackView` calls the provider once when the composer first appears, lists incident references in its summary, removes them with the diagnostics switch, and persists the snapshot with `ReviewedFeedback.incident`. Under `.off` with no enabled telemetry there's no switch, so `FeedbackView` leaves them out. Hosts using a custom composer snapshot once at open (`model.openDraft()` does this), then pass `incident:` to `ReviewedFeedback` on Send. Do not refresh this value while composing, retrying or restoring the queue. A provider may return `nil`; old calls without a provider remain valid.
+Pass a synchronous main-actor provider to `FeedbackModel(client:incidentProvider:)`. `FeedbackView` calls the provider once when the composer first appears, lists incident references in its summary, removes them with the diagnostics switch, and persists the snapshot with `ReviewedFeedback.incident`. Under `.off` with absent or disabled telemetry, `FeedbackView` leaves them out. Hosts using a custom composer snapshot once at open (`model.openDraft()` does this), then pass `incident:` to `ReviewedFeedback` on Send. Do not refresh this value while composing, retrying or restoring the queue. A provider may return `nil`; old calls without a provider remain valid.
 
 ```swift
 let model = FeedbackModel(client: client, incidentProvider: {

@@ -69,7 +69,8 @@ public enum ShakeScreenshot {
         return context.makeImage()
     }
 
-    private static func png(_ source: CGImage) -> Data? {
+    /// Metadata-free, at the image's own size, with no cap applied.
+    static func png(_ source: CGImage) -> Data? {
         let output = NSMutableData()
         guard let destination = CGImageDestinationCreateWithData(output, UTType.png.identifier as CFString, 1, nil) else { return nil }
         CGImageDestinationAddImage(destination, source, nil)
@@ -80,7 +81,7 @@ public enum ShakeScreenshot {
     /// ImageIO adds an `eXIf` chunk to every PNG it writes, with or without properties. Keeps only what
     /// draws the image, whole chunks with their checksums. Nil if the bytes aren't a complete PNG.
     private static func withoutMetadata(_ png: Data) -> Data? {
-        let signature = 8, kept: Set<String> = ["IHDR", "PLTE", "IDAT", "IEND", "sRGB", "gAMA", "cHRM", "iCCP"]
+        let signature = 8, kept: Set<String> = ["IHDR", "PLTE", "tRNS", "IDAT", "IEND", "sRGB", "gAMA", "cHRM", "iCCP", "cICP"]
         guard png.count > signature else { return nil }
         var output = png.prefix(signature), offset = png.startIndex + signature
         while offset + 12 <= png.endIndex {
