@@ -300,7 +300,8 @@ final class CompanionProviderV2UITests: ReliableUITestCase {
         XCTAssertTrue(confirm.waitForExistence(timeout: 5)); confirm.tap()
         if mode == "lost-start" {
             checkV2Unknown(app, link: link, choice: choice)
-            XCTAssertTrue(scrollTo(start, in: app, maxSwipes: 12)); XCTAssertFalse(start.isEnabled)
+            // checkV2Unknown ends on the provider choices, below the Review change section that holds Start.
+            XCTAssertTrue(scrollTo(start, in: app, up: false, maxSwipes: 12)); XCTAssertFalse(start.isEnabled)
         } else {
             let creation = app.staticTexts.matching(NSPredicate(format: "label CONTAINS %@", "This doesn't confirm the provider connected")).firstMatch
             if largeText {
