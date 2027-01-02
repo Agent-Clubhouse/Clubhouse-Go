@@ -21,11 +21,23 @@ struct CompanionArtifactPresentationBar: View, Equatable {
         .sheet(item: $opened) { presentation in
             CompanionPresentedArtifactSheet(store: store, presentation: presentation)
         }
+        // Once a handled presentation has left the bar, the store keeps it gone, so forget it here. A restarted
+        // desktop may reuse the id, and that new presentation must act.
+        .onChange(of: store.artifactPresentation(for: target)?.id) { _, current in
+            handled = Self.stillHandled(handled, showing: current)
+        }
+        .onChange(of: store.hostMetadata(for: target)?.controlEpoch) { _, _ in handled.removeAll() }
     }
 
     /// True for the first Open or Dismiss of this presentation only.
     private func handle(_ presentation: CompanionArtifactPresentation) -> Bool {
         handled.insert(presentation.id).inserted
+    }
+
+    /// Only the presentation still on the bar can need guarding against a second tap.
+    static func stillHandled(_ handled: Set<String>, showing current: String?) -> Set<String> {
+        guard let current else { return [] }
+        return handled.contains(current) ? [current] : []
     }
 
     private func row(_ presentation: CompanionArtifactPresentation) -> some View {
