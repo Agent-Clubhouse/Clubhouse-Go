@@ -1,4 +1,5 @@
 import SwiftUI
+import WebKit
 import XCTest
 @testable import ClubhouseGo
 
@@ -194,7 +195,15 @@ import XCTest
         XCTAssertEqual(request?.gallery?.gallery.initialIndex, 1, "The original action still opens this message's gallery")
     }
 
+    private static func firstDescendant<T: UIView>(_ type: T.Type, in view: UIView) -> T? {
+        if let match = view as? T { return match }
+        return view.subviews.firstNonNil { firstDescendant(type, in: $0) }
+    }
+
     func testSandboxedSVGDrawsInsideTheGallery() async throws {
+        // Warm and hold WebKit's helper processes outside the render budget, matching the HTML suites (#1323).
+        let releaseWebKit = try await CompanionHTMLWebKitTestSupport.warmUpAndHold(in: self)
+        defer { releaseWebKit() }
         let service = CompanionMediaRouteService()
         let svg = #"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 20 20"><rect width="20" height="20" fill="magenta"/></svg>"#
         service.contents["vector"] = .init(kind: "image", name: "vector.svg",
@@ -209,10 +218,23 @@ import XCTest
                                           archiveLinkRules: nil, gallery: request, loaded: { _ in }, close: {})
         let (window, _, close) = try CompanionMediaRouteHarness.host(viewer)
         defer { close() }
-        let rendered = await CompanionMediaRouteHarness.waitUntil {
-            window.render().cgImage.flatMap { CompanionMediaSyntheticFixtures.centerColorIndex($0) } == 4
+        // Passively wait for the zoom view's WKWebView to mount, size, and finish loading before sampling
+        // pixels, sharing the existing 10 s deadline without replacing WebKit's navigationDelegate.
+        var webViewLoaded = false
+        let outcome = await MainQueueConditionPoll.run(timeout: 10) {
+            guard let zoomView = Self.firstDescendant(CompanionZoomableImageScrollView.self, in: window),
+                  let webView = Self.firstDescendant(WKWebView.self, in: zoomView),
+                  webView.window === window,
+                  webView.bounds.width > 0, webView.bounds.height > 0 else {
+                return false
+            }
+            if !webViewLoaded {
+                guard webView.url != nil, !webView.isLoading else { return false }
+                webViewLoaded = true
+            }
+            return window.render().cgImage.flatMap { CompanionMediaSyntheticFixtures.centerColorIndex($0) } == 4
         }
-        XCTAssertTrue(rendered, "The vector's magenta center must be visible inside the outer zoom view")
+        XCTAssertEqual(outcome, .met, "The vector's magenta center must be visible inside the outer zoom view")
         XCTAssertEqual(service.contentReads, 1)
     }
 
