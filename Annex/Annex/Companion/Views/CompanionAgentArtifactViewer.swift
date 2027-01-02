@@ -74,11 +74,15 @@ struct CompanionAgentArtifactViewer: View {
     private var commentsSupported: Bool { !selection.deleted && store.agentArtifactCommentsSupported(for: scope) }
     private var isComposing: Bool { if case .compose = card { true } else { false } }
 
-    init(store: CompanionStore, scope: CompanionAgentArtifactScope, items: [AnnexAgentArtifact.Summary], initial: AnnexAgentArtifact.Summary) {
+    /// `version` opens one the artifact lists instead of its latest, as a presentation asks.
+    init(store: CompanionStore, scope: CompanionAgentArtifactScope, items: [AnnexAgentArtifact.Summary], initial: AnnexAgentArtifact.Summary,
+         version: Int? = nil) {
         self.store = store
         self.scope = scope
         _items = State(initialValue: items)
-        _selection = State(initialValue: CompanionAgentArtifactSelection(initial))
+        var selection = CompanionAgentArtifactSelection(initial)
+        if let version { selection.select(version) }
+        _selection = State(initialValue: selection)
     }
 
     var body: some View {

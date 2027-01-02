@@ -22,6 +22,7 @@ struct CompanionConversationGrantFooter<Composer: View>: View {
     @State private var footerHeight: CGFloat = 0
     @State private var activityFloor = CompanionActivityFloor.zero
     @State private var requestFloorHeight: CGFloat = 0
+    @State private var presentationHeight: CGFloat = 0
     @State private var showsWorkingActivity = true
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
     @Environment(\.verticalSizeClass) private var verticalSizeClass
@@ -43,7 +44,8 @@ struct CompanionConversationGrantFooter<Composer: View>: View {
         let _ = CompanionConversationBuildProbe.tracePendingDecisions ? Self._printChanges() : ()
         let _ = CompanionConversationBuildProbe.tracePendingDecisions ? print("PENDING_DECISIONS_TRACE where=grantFooter agent=\(target.agentID) maxH=\(maximumHeight) idealComposerH=\(idealComposerHeight) footerH=\(footerHeight) showsActivity=\(showsWorkingActivity)") : ()
         #endif
-        let trayBudget = max(0, maximumHeight - idealComposerHeight)
+        // The presentation bar is one compact row: the requests share what is left after it.
+        let trayBudget = max(0, maximumHeight - idealComposerHeight - presentationHeight)
         // Keep the composer mounted across fit/keyboard changes. When the keyboard leaves less
         // room than this footer, Review stays first and the rest remains reachable by scrolling.
         ScrollView(.vertical) {
@@ -59,6 +61,8 @@ struct CompanionConversationGrantFooter<Composer: View>: View {
                         // not consume the transcript/editor space just because the whole viewport is tall.
                         compactHeight: hasPendingDecisions && trayBudget < 360,
                         showInChat: showInChat).equatable()
+                    CompanionArtifactPresentationBar(store: store, target: target).equatable()
+                        .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { presentationHeight = $0 }
                 }
                 VStack(spacing: 0) { composer }
                 .environment(\.companionComposerFitsGrantFooter, true)
@@ -89,7 +93,8 @@ struct CompanionConversationGrantFooter<Composer: View>: View {
             if activityFloor != value { activityFloor = value }
         }
         .onChange(of: ActivityFit(available: maximumHeight, composer: activityFloor,
-                                requests: requestFloorHeight, hasRequests: hasGrantRequests || hasPendingDecisions), initial: true) { _, fit in
+                                requests: requestFloorHeight, hasRequests: hasGrantRequests || hasPendingDecisions || hasArtifactPresentation),
+                  initial: true) { _, fit in
             // The editor minimum includes its image row, actions, inset and one native line.
             // Neither this floor nor the caption metric depends on the current tool text,
             // the line's visibility, the placed editor, or expanded/collapsed tray state.
@@ -112,6 +117,7 @@ struct CompanionConversationGrantFooter<Composer: View>: View {
     }
 
     private var hasGrantRequests: Bool { !store.grantRequests(for: target).isEmpty }
+    private var hasArtifactPresentation: Bool { store.artifactPresentation(for: target) != nil }
     private var hasPendingDecisions: Bool {
         !CompanionPendingDecision.pending(in: store.conversationDecisions(for: target).decisionItems).isEmpty
     }
@@ -137,6 +143,19 @@ struct CompanionConversationGrantFooter<Composer: View>: View {
                     .frame(minHeight: 44)
                     .padding(.vertical, dynamicTypeSize.isAccessibilitySize && verticalSizeClass == .regular
                              && maximumHeight - activityFloor.editor - activityFloor.line < 360 ? 1 : 8)
+            }
+            if hasArtifactPresentation {
+                // The presentation bar's smallest form: its one-line prompt beside 44pt controls.
+                HStack(spacing: 8) {
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text(verbatim: "Ag").font(.caption.weight(.semibold))
+                        Text(verbatim: "Ag").font(.caption)
+                    }
+                    .lineLimit(1).fixedSize()
+                    Text("Open").font(.subheadline.weight(.semibold)).fixedSize()
+                        .frame(minHeight: 44)
+                }
+                .padding(.vertical, 10)
             }
         }
         .fixedSize(horizontal: false, vertical: true)

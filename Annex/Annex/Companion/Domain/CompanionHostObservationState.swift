@@ -194,6 +194,8 @@ struct CompanionSenderDirectoryFingerprint: Equatable, Sendable {
     /// Unfiltered operable grant requests for this agent so explicit-date queries (`grantRequests(for:now:)`)
     /// stay accurate while observation tracks the expiry-filtered `grantRequests` projection.
     @ObservationIgnored private(set) var allGrantRequests: [CompanionGrantRequest]
+    /// What this agent presents, while its computer offers presentations and can be controlled now.
+    private(set) var artifactPresentation: CompanionArtifactPresentation?
 
     init(target: CompanionTarget, host: CompanionHost?, now: Date) {
         let currentAgent = host?.agent(for: target)
@@ -201,12 +203,15 @@ struct CompanionSenderDirectoryFingerprint: Equatable, Sendable {
         let raw = Self.makeRawGrantRequests(target: target, host: host, agentPresent: currentAgent != nil)
         allGrantRequests = raw
         grantRequests = raw.filter { !$0.isExpired(at: now) }
+        artifactPresentation = Self.makeArtifactPresentation(target: target, host: host, agentPresent: currentAgent != nil)
     }
 
     func update(target: CompanionTarget, host: CompanionHost?, now: Date) {
         let nextAgent = host?.agent(for: target)
         if agent != nextAgent { agent = nextAgent }
         refreshGrantRequests(target: target, host: host, now: now)
+        let nextPresentation = Self.makeArtifactPresentation(target: target, host: host, agentPresent: nextAgent != nil)
+        if artifactPresentation != nextPresentation { artifactPresentation = nextPresentation }
     }
 
     func refreshGrantRequests(target: CompanionTarget, host: CompanionHost?, now: Date) {
@@ -214,6 +219,11 @@ struct CompanionSenderDirectoryFingerprint: Equatable, Sendable {
         allGrantRequests = raw
         let nextGrants = raw.filter { !$0.isExpired(at: now) }
         if grantRequests != nextGrants { grantRequests = nextGrants }
+    }
+
+    private static func makeArtifactPresentation(target: CompanionTarget, host: CompanionHost?, agentPresent: Bool) -> CompanionArtifactPresentation? {
+        guard let host, host.artifactPresentationsSupported, host.connection.canOperate, host.canControl, agentPresent else { return nil }
+        return host.artifactPresentations.last { $0.presenter == target }
     }
 
     private static func makeRawGrantRequests(target: CompanionTarget, host: CompanionHost?, agentPresent: Bool) -> [CompanionGrantRequest] {

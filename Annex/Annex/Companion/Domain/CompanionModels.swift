@@ -128,6 +128,10 @@ struct CompanionHost: Identifiable, Sendable, Equatable {
     /// Clubhouse permission requests waiting on the user, oldest first, from the desktop's snapshot. A Manage devices
     /// call that names this device is never listed: only the desktop or another device can answer it.
     var grantRequests: [CompanionGrantRequest] = []
+    /// What each agent presents in its desktop sidebar (`artifactPresentations`), at most one per agent.
+    var artifactPresentations: [CompanionArtifactPresentation] = []
+    /// The desktop offers `agentArtifacts.presentation` v1. Without it no presentation is shown.
+    var artifactPresentationsSupported = false
     /// Dispatcher helpers' waiting permission requests, from `agentState`. Kept out of `projects`, so helpers never list as agents.
     var dispatcherHelperPermissions: [CompanionDispatcherHelperPermission] = []
     var controlEpoch: String?

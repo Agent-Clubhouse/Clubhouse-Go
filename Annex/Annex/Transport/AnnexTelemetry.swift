@@ -494,7 +494,7 @@ nonisolated extension AnnexCommand {
              .updateDispatcher, .setDispatcherModels, .clearDispatcherChat, .forgetDispatcherEverything: .command
         case .helperApprove, .helperDecline: .helperRequest
         case .answerGrant: .grantRequest
-        case .requestAppUpdate, .checkAppUpdate, .cancelAppUpdate: .command
+        case .requestAppUpdate, .checkAppUpdate, .cancelAppUpdate, .dismissArtifactPresentation: .command
         case .setProjectPinned, .setProjectInactive: .updateProject
         case .dismissFinishedQuick, .clearFinishedQuick: .finishedQuick
         }

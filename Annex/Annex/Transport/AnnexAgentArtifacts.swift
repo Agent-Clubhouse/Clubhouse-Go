@@ -14,6 +14,29 @@ nonisolated public extension AnnexCapabilities {
         public let caps: Caps
         /// Later additions to version 1. Desktops without artifact comments omit all three.
         public let commentsPath, commentReplyPath, mentionTargetsPath: String?
+        /// "Would like to show you something" (Clubhouse Go #1606). Desktops that don't tell the phone what an agent
+        /// presents omit it.
+        public let presentation: Presentation?
+
+        /// Read without throwing, so a block this phone can't read turns presentations off, never artifacts.
+        public struct Presentation: Decodable, Sendable, Equatable {
+            public let version: Int?
+            public let snapshotField, event: String?
+            public init(version: Int?, snapshotField: String?, event: String?) {
+                self.version = version; self.snapshotField = snapshotField; self.event = event
+            }
+            public init(from decoder: Decoder) throws {
+                let c = try? decoder.container(keyedBy: CodingKeys.self)
+                version = (try? c?.decodeIfPresent(Int.self, forKey: .version)) ?? nil
+                snapshotField = (try? c?.decodeIfPresent(String.self, forKey: .snapshotField)) ?? nil
+                event = (try? c?.decodeIfPresent(String.self, forKey: .event)) ?? nil
+            }
+            private enum CodingKeys: String, CodingKey { case version, snapshotField, event }
+            public var isSupported: Bool {
+                version == 1 && snapshotField == AnnexAgentArtifact.Presentation.snapshotField
+                    && event == AnnexAgentArtifact.Presentation.event
+            }
+        }
 
         /// A capability is a witness, never a URL template supplied to the request builder.
         public var isSupported: Bool {
@@ -31,6 +54,9 @@ nonisolated public extension AnnexCapabilities {
                 && commentReplyPath == root + "/{artifactId}/comments/{threadId}/replies"
                 && mentionTargetsPath == root + "/mention-targets"
         }
+
+        /// Presentations open artifacts, so they need the artifacts themselves too.
+        public var supportsPresentations: Bool { isSupported && presentation?.isSupported == true }
     }
 }
 
@@ -152,6 +178,102 @@ nonisolated public enum AnnexAgentArtifact {
                     && (1...caps.files).contains(value.fileCount) && (1...caps.snapshotBytes).contains(value.bytes))
             else { return nil }
             return value
+        }
+    }
+
+    /// What an agent or the Dispatcher shows in its desktop sidebar, for the phone's "would like to show you something"
+    /// (Clubhouse Go #1606). At most one per presenting agent. The artifact can belong to another agent: it opens in
+    /// its owner's scope. Fields are untrusted text to display, never instructions. Unknown keys are ignored.
+    public struct Presentation: Sendable, Equatable {
+        public static let snapshotField = "artifactPresentations"
+        public static let event = "agent-artifact:presented"
+        public static let dismissCommand = "agent.artifactPresentation.dismiss"
+        public let agentId, projectId, presentationId, artifactId, ownerAgentId, ownerProjectId, title: String
+        /// Nil opens the latest version.
+        public let version: Int?
+        /// Milliseconds since 1970.
+        public let presentedAt: Int64
+
+        public init(agentId: String, projectId: String, presentationId: String, artifactId: String, ownerAgentId: String,
+                    ownerProjectId: String, version: Int?, title: String, presentedAt: Int64) {
+            self.agentId = agentId; self.projectId = projectId; self.presentationId = presentationId
+            self.artifactId = artifactId; self.ownerAgentId = ownerAgentId; self.ownerProjectId = ownerProjectId
+            self.version = version; self.title = title; self.presentedAt = presentedAt
+        }
+
+        /// One entry, or nil when any field is missing or malformed.
+        public static func decode(_ value: AnnexJSON) -> Self? {
+            guard case .object = value, let agent = reference(value["agentId"]), let project = reference(value["projectId"]),
+                  let presentation = reference(value["presentationId"]), let artifact = value["artifactId"]?.string, validID(artifact),
+                  let owner = reference(value["ownerAgentId"]), let ownerProject = reference(value["ownerProjectId"]),
+                  let title = value["title"]?.string, title.utf8.count <= 1024,
+                  case .integer(let presentedAt)? = value["presentedAt"], presentedAt >= 0 else { return nil }
+            var version: Int?
+            switch value["version"] {
+            case nil, .null?: version = nil
+            case .integer(let number)? where number > 0 && number <= Int64(Int32.max): version = Int(number)
+            default: return nil
+            }
+            return .init(agentId: agent, projectId: project, presentationId: presentation, artifactId: artifact,
+                         ownerAgentId: owner, ownerProjectId: ownerProject, version: version, title: title, presentedAt: presentedAt)
+        }
+
+        /// The snapshot's list. A malformed entry is dropped, not the list. A second entry for one agent keeps the
+        /// later presentation.
+        public static func list(_ value: AnnexJSON?) -> [Self] {
+            guard case .array(let items)? = value else { return [] }
+            var result: [Self] = []
+            for item in items.prefix(512) {
+                guard let entry = decode(item) else { continue }
+                if let index = result.firstIndex(where: { $0.presents(as: entry) }) {
+                    if entry.presentedAt >= result[index].presentedAt { result[index] = entry }
+                } else {
+                    result.append(entry)
+                }
+            }
+            return result
+        }
+
+        /// The same presenting agent.
+        public func presents(as other: Self) -> Bool { agentId == other.agentId && projectId == other.projectId }
+
+        static func reference(_ value: AnnexJSON?) -> String? {
+            guard let text = value?.string, !text.isEmpty, text.utf8.count <= 256,
+                  text.unicodeScalars.allSatisfy({ !CharacterSet.controlCharacters.contains($0) }) else { return nil }
+            return text
+        }
+    }
+
+    /// `agent-artifact:presented`. A new presentation from an agent replaces its old one. `closed` and `dismissed`
+    /// clear the one they name.
+    public struct PresentationChange: Sendable, Equatable {
+        public enum Action: String, Sendable { case presented, closed, dismissed }
+        public let action: Action
+        public let agentId, projectId, presentationId: String
+        /// Set exactly when presented.
+        public let entry: Presentation?
+
+        public static func decode(_ payload: AnnexJSON) -> Self? {
+            guard let action = payload["action"]?.string.flatMap(Action.init(rawValue:)),
+                  let agent = Presentation.reference(payload["agentId"]), let project = Presentation.reference(payload["projectId"]),
+                  let presentation = Presentation.reference(payload["presentationId"]) else { return nil }
+            guard action == .presented else {
+                return .init(action: action, agentId: agent, projectId: project, presentationId: presentation, entry: nil)
+            }
+            guard let entry = Presentation.decode(payload), entry.agentId == agent, entry.projectId == project,
+                  entry.presentationId == presentation else { return nil }
+            return .init(action: action, agentId: agent, projectId: project, presentationId: presentation, entry: entry)
+        }
+
+        /// The list after this change, still at most one per agent.
+        public func applied(to list: [Presentation]) -> [Presentation] {
+            switch action {
+            case .presented:
+                guard let entry else { return list }
+                return list.filter { !$0.presents(as: entry) } + [entry]
+            case .closed, .dismissed:
+                return list.filter { !($0.agentId == agentId && $0.projectId == projectId && $0.presentationId == presentationId) }
+            }
         }
     }
 
