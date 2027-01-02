@@ -199,6 +199,30 @@ public struct FeedbackDiagnostics: Codable, Sendable, Equatable {
         }
     }
 
+    /// For loading a stored queue only, never a fresh write: `ns`, `event` and scrubbed attributes saved
+    /// before a redaction rule existed become `redacted`, and `bytes` is counted again. A malformed token
+    /// is left alone, and a value with another version, wrong counts or over a limit is returned as it is,
+    /// so `validate` still rejects them. Every other field is unchanged.
+    func reredacted() -> FeedbackDiagnostics {
+        var scrubber = TokenScrubber()
+        let clean = entries.map { entry in
+            var attrs = entry.attrs
+            for (key, value) in entry.attrs ?? [:] where FeedbackDiagnosticsAttrs.scrubbed.contains(key) {
+                if let next = FeedbackDiagnosticsAttrs.normalize(key, value, scrubber: &scrubber) { attrs?[key] = next }
+            }
+            return Entry(at: entry.at, level: entry.level, ns: scrubber.scrub(entry.ns) ?? entry.ns,
+                         event: scrubber.scrub(entry.event) ?? entry.event, attrs: attrs)
+        }
+        // Checked on the stored value: recounting would hide a wrong `bytes`, and shorter tokens an oversize.
+        guard clean != entries, v == 1, lines == entries.count, entries.count <= Limits.entries, bytes == Self.entriesBytes(entries),
+              let size = try? JSONEncoder().encode(self).count, size <= Limits.totalBytes else { return self }
+        var result = FeedbackDiagnostics(state: state, reason: reason, windowStart: windowStart, windowEnd: windowEnd,
+                                         dropped: dropped, droppedAttrs: droppedAttrs, entries: clean)
+        // Not `setDelivery`: `validate` has to see a stored value that shouldn't have one.
+        result.delivery = delivery
+        return result
+    }
+
     private var validReason: Bool {
         switch state {
         case .attached, .left_out: reason == nil
@@ -313,6 +337,8 @@ enum FeedbackDiagnosticsAttrs {
     static let numbers: Set<String> = ["attempt", "backoffMs", "snapshotBytes", "webSocketMessageLimitBytes", "transportFrameLimitBytes",
                                               "durationMs", "count", "bytes", "responseBytes", "requestBytes", "connectMs", "tlsMs", "firstByteMs"]
     static let links: Set<String> = ["mtls", "bearer", "unknown"]
+    /// The attributes whose text goes through `TokenScrubber`. The rest are numbers, IDs or closed vocabularies.
+    static let scrubbed: Set<String> = ["fromState", "toState", "reason", "provider", "driver", "operation"]
     static let failures: Set<String> = ["timeout", "tls", "dns", "refused", "closed", "oversize", "overflow", "busy", "storage",
                                                "auth", "protocol", "cancelled", "server", "offline", "unknown"]
 

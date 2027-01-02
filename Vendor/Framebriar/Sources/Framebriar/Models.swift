@@ -107,6 +107,31 @@ public struct ReviewedFeedback: Codable, Sendable, Equatable {
         self.capturedAt = capturedAt; self.sessionID = sessionID
     }
 
+    private init(_ source: ReviewedFeedback, notes: String, diagnostics: FeedbackDiagnostics?) {
+        id = source.id; self.notes = notes; screenshotPNG = source.screenshotPNG; incident = source.incident
+        self.diagnostics = diagnostics; gameID = source.gameID; buildSHA = source.buildSHA
+        capturedAt = source.capturedAt; sessionID = source.sessionID
+    }
+
+    /// A stored report under the current redaction rules, for one saved before a rule existed. Only the
+    /// notes and the diagnostics tokens (with their `bytes`) change. Replacement notes can be longer than
+    /// what they replaced, so they're cut back to the limit. Notes already over it are left for `validate`
+    /// to reject.
+    func reredacted() -> ReviewedFeedback {
+        var clean = notes
+        if notes.utf16.count <= 2000 {
+            // A cut can expose a new match, so settle in a few bounded rounds.
+            for _ in 0..<4 {
+                var next = redact(clean)
+                while next.utf16.count > 2000 { next.unicodeScalars.removeLast() }
+                if next == clean { break }
+                clean = next
+            }
+        }
+        let repaired = diagnostics?.reredacted()
+        return clean == notes && repaired == diagnostics ? self : ReviewedFeedback(self, notes: clean, diagnostics: repaired)
+    }
+
     private static let zeroDigestPlaceholder = String(repeating: "0", count: 64)
 
     private static func validateFields(id: UUID, notes: String, screenshotPNG: Data?,
