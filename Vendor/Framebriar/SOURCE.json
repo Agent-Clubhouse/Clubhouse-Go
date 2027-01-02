@@ -1,6 +1,6 @@
 {
   "repository": "https://github.com/masra91/framebriar",
-  "commit": "7dc0ea37de64edc522eeec3a26a4d832a6af8818",
+  "commit": "7b8c999ce21ff21eb640cd870760fa79dd323c36",
   "subdirectory": "adapters/swift",
   "omitted": [
     "Harness",
@@ -10,13 +10,13 @@
     ".gitignore": "acc718146d21aae829cba1761475e05de39d73209d83af2ab8487a74843cead0",
     "LICENSE": "2ef7ca69fa9d6aefc4ec1082da8a2861f5cca578b8ac63f74a7f69592208feaf",
     "Package.swift": "4349bbd6b7e0fdfbdc2b2fe533d34dda425b38bfa63cfc9950e85f49ba5938d7",
-    "README.md": "e2310c74f45f28139cd15e59339e857fb427342d93b145a9f72dfd8cead3a466",
-    "Sources/Framebriar/Client.swift": "ae1705c9d0987dca6ec01aeb6a8a94434e8a8999ce181b14584b0647ede24b17",
-    "Sources/Framebriar/Diagnostics.swift": "0522a01e80f535691be6b586ad507689ead41d8e84251e4c0eb7bb90099c6378",
+    "README.md": "096f7bdebaaab34e19525a01fa3e724e4113d990e107450778105ba2c6f04f1e",
+    "Sources/Framebriar/Client.swift": "1f74fa92d00b87df0859749f00b3a6d24df765912ff065dad72b8ba3d39520eb",
+    "Sources/Framebriar/Diagnostics.swift": "ad22ff22c52c64322735d686e7fa8c3456c11c1a3e08f3ecaa629fa33f144651",
     "Sources/Framebriar/Incident.swift": "8283420f40a16c44f8d0642f1dd9c40bd8e7d7f8bcfc411143cae5a2cae86459",
     "Sources/Framebriar/MetricKitDiagnostics.swift": "a078e615e05e8e8cf35d540313d0bc7e145961b3ed4d0e390fa14c2d7ff25514",
-    "Sources/Framebriar/Models.swift": "ac723665831a194c31c63c8062495c5d5cd6e33319b8a9a774c3214129a690eb",
-    "Sources/Framebriar/PublicFeedback.swift": "67250538fc422e0215749bee61cf9c70dede3df1706ce1ace3ff6c1af7fe1f4c",
+    "Sources/Framebriar/Models.swift": "ad1231e3f44c5375dd93751aaf69c063751e062713b27f7b14037eaa5291087e",
+    "Sources/Framebriar/PublicFeedback.swift": "7aa232400a9f80cdba5ebbf45e48b5aaed83f5a183533913b9398b1df924f136",
     "Sources/Framebriar/Session.swift": "e62f5bc7585b3eab5bd65de4c523d013be5e6c168994a1ad0d4606fd8041d73d",
     "Sources/Framebriar/Storage.swift": "baf0becda9f4b101079d384cf86482431e4b159db4c3869fa673b556fccb9322",
     "Sources/Framebriar/Telemetry.swift": "81d77c68ee113f75f9ed46aafc15478c0e966d1b97c38389d281447646939109",
@@ -32,5 +32,5 @@
     "Sources/FramebriarUI/ShakeFeedback.swift": "fef6c8893e664fc183c5c8d3ea377432c155c6dd820431d957efe78d925e2cab",
     "Sources/FramebriarUI/ShakeScreenshot.swift": "74100d064d4236e7c7cefc42a62f9a7641bee631cdff76af195c911d75661514"
   },
-  "tag": "v0.12.0"
+  "tag": "v0.12.1"
 }

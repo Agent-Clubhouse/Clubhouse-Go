@@ -187,8 +187,12 @@ public struct PublicFeedbackClient: Sendable {
         }
         return ids
     }
+    /// UTC years 0001–9999 as `isoMillis` writes them. Foundation's calendar is Julian before 1582, so year 1 starts
+    /// at `Date.distantPast`, and anything earlier is BCE although it prints with a positive year.
+    private static let dates = Date(timeIntervalSince1970: -62_135_769_600)...Date(timeIntervalSince1970: 253_402_300_799.999)
+
     private func timestamp(_ date: Date) throws -> String {
-        guard date.timeIntervalSince1970.isFinite else { throw PublicFeedbackError.invalidInput("Invalid date") }
+        guard date.timeIntervalSince1970.isFinite, Self.dates.contains(date) else { throw PublicFeedbackError.invalidInput("Invalid date") }
         return isoMillis(date)
     }
 

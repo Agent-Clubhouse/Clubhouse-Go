@@ -43,10 +43,20 @@ public actor Client {
                   enrollment.enrollmentRef.map({ enrollment.enrolled && !$0.isEmpty && $0 != Self.unbound }) ?? true,
                   enrollment.responseRejection.map({ ["invalid-response", "wrong-game", "invalid-token", "invalid-deadline"].contains($0) }) ?? true
             else { throw FramebriarError.storage }
-            for item in queue {
-                try item.feedback.validate(for: configuration)
-                guard (0...32).contains(item.attempts), item.nextAttemptAt.timeIntervalSince1970.isFinite,
-                      item.nextAttemptAt.timeIntervalSince(now()) <= 86400 + Self.clockSkew else { throw FramebriarError.storage }
+            // Older SDKs' reports get today's redaction, and a clock set back doesn't lengthen a backoff past
+            // its one-day maximum. Anything else that doesn't validate is corrupt.
+            let latestAttempt = now().addingTimeInterval(Self.maxBackoff)
+            var repaired = false
+            let loaded = try queue.map { source -> QueuedFeedback in
+                let feedback = source.feedback.reredacted()
+                try feedback.validate(for: configuration)
+                guard (0...32).contains(source.attempts), source.nextAttemptAt.timeIntervalSince1970.isFinite,
+                      source.nextAttemptAt < .distantFuture else { throw FramebriarError.storage }
+                let next = min(source.nextAttemptAt, latestAttempt)
+                if feedback.notes != source.feedback.notes || feedback.diagnostics != source.feedback.diagnostics
+                    || next != source.nextAttemptAt { repaired = true }
+                return QueuedFeedback(feedback: feedback, attempts: source.attempts, nextAttemptAt: next, blocked: source.blocked,
+                                      enrollmentRef: source.enrollmentRef, heldForEnrollment: source.heldForEnrollment)
             }
             // A record from before refs existed gets one, kept from now on.
             var settled = enrollment
@@ -54,10 +64,10 @@ public actor Client {
                 settled.enrollmentRef = UUID().uuidString.lowercased()
                 try enrollmentStore.save(settled, scope: storageScope)
             }
-            self.enrollment = settled; self.queue = queue
+            self.enrollment = settled; self.queue = loaded
             // Fence on load too, so a downgrade right after this launch can't send a held report.
-            let fenced = Self.settled(queue, enrollment: settled, seen: true)
-            if !Self.sameBindings(fenced, queue) {
+            let fenced = Self.settled(loaded, enrollment: settled, seen: true)
+            if repaired || !Self.sameBindings(fenced, loaded) {
                 try feedbackStore.save(fenced, scope: storageScope)
                 self.queue = fenced
             }
@@ -66,6 +76,8 @@ public actor Client {
     }
 
     private static let unbound = "unbound"
+    /// The longest a report ever waits between attempts.
+    private static let maxBackoff: TimeInterval = 86400
     /// Reports from an older SDK can't be told apart: bind them once to the enrollment present now, or
     /// persist `unbound` so a later enrollment can never claim them. `seen` is false during a change: a
     /// report first seen then never belonged to the new enrollment. Then fence held reports with
@@ -359,7 +371,7 @@ public actor Client {
                 var delay = min(300, 2 * pow(2, Double(min(updated[index].attempts, 8)) ))
                 if case .unavailable(let retryAfter) = fault { delay = max(delay, retryAfter) }
                 if fault == .accessRequired || fault == .expired { delay = max(delay, 300); accessToken = nil; accessExpiry = nil; correlationSupported = false }
-                updated[index].nextAttemptAt = now().addingTimeInterval(min(86400, delay))
+                updated[index].nextAttemptAt = now().addingTimeInterval(min(Self.maxBackoff, delay))
                 try persist(updated)
                 // An access outage or service pause should not fan out into ten requests.
                 if fault == .accessRequired || fault == .expired || fault == .network { break }
