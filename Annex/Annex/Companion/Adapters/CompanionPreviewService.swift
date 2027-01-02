@@ -521,7 +521,7 @@ import ClubhouseTransport
         return .init(id: id, toolName: "Bash", summary: summary, title: title, options: options)
     }
     #endif
-    #if DEBUG
+    #if DEBUG && canImport(CryptoKit)
     /// `--companion-preview-periodic-refresh`: simulates live desktop status updates every 2 s and periodic
     /// publication / worksheet changes for the open artifact scope.
     private func periodicRefreshTick(_ tick: Int, for target: CompanionTarget) {
