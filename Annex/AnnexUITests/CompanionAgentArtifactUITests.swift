@@ -21,9 +21,9 @@ import XCTest
         return app
     }
 
-    private func openActions(for agent: String) -> XCUIApplication {
+    private func openActions(for agent: String, _ extra: [String] = []) -> XCUIApplication {
         continueAfterFailure = false
-        let app = launchApp(["--companion-preview", "--companion-preview-start-home", "--companion-preview-hide-banner"])
+        let app = launchApp(["--companion-preview", "--companion-preview-start-home", "--companion-preview-hide-banner"] + extra)
         let row = element(app, "agent-preview-studio-\(agent)")
         scrollUntilExists(row, in: app)
         XCTAssertTrue(scrollTo(row, in: app))
@@ -62,6 +62,118 @@ import XCTest
         waitAndTap(close, untilGone: row)
         XCTAssertTrue(actions.wait(for: \.isHittable, toEqual: true, timeout: 10))
         XCTAssertTrue(element(app, "companion-composer").isHittable)
+    }
+
+    /// An open artifact in the Dispatcher chat (root of a NavigationStack) must stay open through rotation and live refreshes.
+    func testDispatcherArtifactViewerSurvivesRotationAndRefreshes() {
+        continueAfterFailure = false
+        let app = launchApp([
+            "--companion-preview", "--companion-preview-start-home",
+            "--companion-preview-dispatcher", "--companion-preview-dispatcher-artifacts",
+            "--companion-preview-periodic-refresh", "--companion-preview-hide-banner"
+        ])
+        let dispatcherTab = element(app, "companion-dispatcher-launch")
+        XCTAssertTrue(dispatcherTab.waitForExistence(timeout: 15))
+        let actions = element(app, "conversation-actions-menu")
+        waitAndTap(dispatcherTab, until: actions)
+        waitAndTap(actions, until: app.buttons["Artifacts"])
+        let row = app.buttons["artifact-row-tides"]
+        waitAndTap(app.buttons["Artifacts"], until: row)
+        let versions = app.buttons["artifact-versions"]
+        waitAndTap(row, until: versions)
+
+        // Confirm live periodic publishes actually reach the open viewer.
+        XCTAssertTrue(app.buttons["artifact-open-latest"].waitForExistence(timeout: 12))
+
+        defer { XCUIDevice.shared.orientation = .portrait }
+        XCUIDevice.shared.orientation = .landscapeLeft
+        XCTAssertTrue(waitFor(app, NSPredicate { _, _ in app.frame.width > app.frame.height }, timeout: 12))
+        XCTAssertTrue(versions.exists, "The open artifact must stay open after rotating to landscape")
+        XCTAssertFalse(row.isHittable, "The artifact list must not replace the open viewer in landscape")
+        Thread.sleep(forTimeInterval: 3)
+        XCTAssertTrue(versions.exists, "The open artifact must stay open through refreshes in landscape")
+        XCTAssertFalse(row.isHittable, "The artifact list must not return during landscape refreshes")
+
+        XCUIDevice.shared.orientation = .portrait
+        XCTAssertTrue(waitFor(app, NSPredicate { _, _ in app.frame.height > app.frame.width }, timeout: 12))
+        XCTAssertTrue(versions.exists, "The open artifact must stay open after rotating back to portrait")
+        XCTAssertFalse(row.isHittable, "The artifact list must not replace the open viewer in portrait")
+    }
+
+    /// Coverage: a pushed agent chat inside the Dispatcher stack opens its own target's artifacts, and an open viewer survives rotation.
+    /// It does not tell which presenter ran: it also passes with the hosted `companionOpenArtifacts` action removed (#1610).
+    func testPushedDispatcherAgentArtifactsOpenRightTargetAndSurviveRotation() {
+        continueAfterFailure = false
+        let app = launchApp([
+            "--companion-preview", "--companion-preview-start-home",
+            "--companion-preview-dispatcher", "--companion-preview-dispatcher-artifacts",
+            "--companion-preview-hide-banner"
+        ])
+        let dispatcherTab = element(app, "companion-dispatcher-launch")
+        XCTAssertTrue(dispatcherTab.waitForExistence(timeout: 15))
+        let viewRiver = app.buttons["View River"]
+        waitAndTap(dispatcherTab, until: viewRiver)
+        let actions = element(app, "conversation-actions-menu")
+        waitAndTap(viewRiver, until: app.navigationBars["River"])
+        waitAndTap(actions, until: app.buttons["Artifacts"])
+        let row = app.buttons["artifact-row-tides"]
+        waitAndTap(app.buttons["Artifacts"], until: row)
+        XCTAssertTrue(app.staticTexts["Published by River"].waitForExistence(timeout: 5), "Pushed agent chat must open its own artifacts, not the Dispatcher's")
+        XCTAssertFalse(app.staticTexts["Published by Dispatcher"].exists)
+        let versions = app.buttons["artifact-versions"]
+        waitAndTap(row, until: versions)
+
+        defer { XCUIDevice.shared.orientation = .portrait }
+        XCUIDevice.shared.orientation = .landscapeLeft
+        XCTAssertTrue(waitFor(app, NSPredicate { _, _ in app.frame.width > app.frame.height }, timeout: 12))
+        XCTAssertTrue(versions.exists, "Pushed Dispatcher agent's artifact must stay open in landscape")
+        XCTAssertFalse(row.isHittable, "The artifact list must not replace the open viewer in landscape")
+        XCUIDevice.shared.orientation = .portrait
+        XCTAssertTrue(waitFor(app, NSPredicate { _, _ in app.frame.height > app.frame.width }, timeout: 12))
+        XCTAssertTrue(versions.exists, "Pushed Dispatcher agent's artifact must stay open after returning to portrait")
+        XCTAssertFalse(row.isHittable, "The artifact list must not replace the open viewer in portrait")
+    }
+
+    /// A transient list refresh failure on a background publication must not replace a ready artifact list with retry.
+    /// Tides starts at v2; the fixture fails the reload for the v3 publication only, so the row must go
+    /// straight from v2 to v4 with no retry screen in between. Seeing v4 but never v3 proves the failing reload ran.
+    func testArtifactListSurvivesTransientRefreshFailure() {
+        let app = openActions(for: "river", ["--companion-preview-periodic-refresh", "--companion-preview-artifact-refresh-failure"])
+        let row = app.buttons["artifact-row-tides"]
+        waitAndTap(app.buttons["Artifacts"], until: row)
+        XCTAssertTrue(row.label.contains("v2 "), "Unexpected initial tides row: \(row.label)")
+
+        let retry = app.staticTexts["Couldn’t load artifacts"]
+        let deadline = Date().addingTimeInterval(25)
+        var reachedV4 = false
+        while Date() < deadline {
+            XCTAssertFalse(retry.exists, "A transient background refresh error must not replace a ready list with retry")
+            let label = row.exists ? row.label : ""
+            XCTAssertFalse(label.contains("v3 "), "The v3 reload must fail in the fixture; a v3 row means the failure never ran")
+            if label.contains("v4 ") { reachedV4 = true; break }
+            Thread.sleep(forTimeInterval: 0.25)
+        }
+        XCTAssertTrue(reachedV4, "The next publication after the failed reload must refresh the list (last: \(row.label))")
+        XCTAssertFalse(retry.exists)
+        XCTAssertTrue(row.isHittable, "The ready artifact list must remain usable after a failed background refresh")
+        waitAndTap(row, until: app.buttons["artifact-versions"])
+    }
+
+    /// Pull-to-refresh is a user-requested reload: its failure must still surface retry, then Try again recovers.
+    func testArtifactListPullToRefreshFailureShowsRetry() {
+        let app = openActions(for: "river", ["--companion-preview-artifact-refresh-failure"])
+        let row = app.buttons["artifact-row-tides"]
+        waitAndTap(app.buttons["Artifacts"], until: row)
+        let retry = app.staticTexts["Couldn’t load artifacts"]
+        XCTAssertFalse(retry.exists)
+
+        let start = row.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5))
+        start.press(forDuration: 0.05, thenDragTo: start.withOffset(CGVector(dx: 0, dy: 400)), withVelocity: .slow, thenHoldForDuration: 0.3)
+        XCTAssertTrue(retry.waitForExistence(timeout: 8), "A failed pull-to-refresh must show retry")
+
+        app.buttons["Try again"].tap()
+        XCTAssertTrue(row.waitForExistence(timeout: 8), "Try again must reload the list once the failure clears")
+        XCTAssertFalse(retry.exists)
     }
 
     func testMultiFileWorksheetPublicationVersionsFullscreenAndRotation() async throws {

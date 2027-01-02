@@ -58,6 +58,8 @@ import ClubhouseTransport
         if arguments.contains("--companion-preview-artifact-comment-failure") { fixture.failingPosts = 1 }
         if arguments.contains("--companion-preview-artifact-missed-delivery") { fixture.missesNextDelivery = true }
         if arguments.contains("--companion-preview-artifact-v1-failure") { fixture.unreadableVersion = 1 }
+        if arguments.contains("--companion-preview-dispatcher-artifacts") { fixture.supportsDispatcher = true }
+        if arguments.contains("--companion-preview-artifact-refresh-failure") { fixture.failingListRefreshes = 1 }
         #endif
         return fixture
     }()
@@ -66,7 +68,24 @@ import ClubhouseTransport
 
     func agentArtifact(_ request: AnnexAgentArtifact.Request, scope: CompanionAgentArtifactScope) async throws -> AnnexAgentArtifact.Reply {
         guard artifactFixture.scope(scope.target) == scope else { throw AnnexTransportError.disconnected }
-        let (reply, change) = try artifactFixture.request(request)
+        let (reply, change) = try artifactFixture.request(request, target: scope.target)
+        #if DEBUG
+        // Starts once artifacts are first read, so Home's rows hold still while a test opens the conversation.
+        if !artifactFixture.periodicRefreshStarted,
+           ProcessInfo.processInfo.arguments.contains("--companion-preview-periodic-refresh") {
+            artifactFixture.periodicRefreshStarted = true
+            let target = scope.target
+            Task { [weak self] in
+                var tick = 0
+                while !Task.isCancelled {
+                    try? await AnnexClock.live.sleep(.seconds(2))
+                    guard !Task.isCancelled, let self else { return }
+                    tick += 1
+                    self.periodicRefreshTick(tick, for: target)
+                }
+            }
+        }
+        #endif
         if let change { continuation?.yield(.agentArtifact(hostID: scope.target.hostID, change)) }
         #if DEBUG
         if case .data("tides", .get) = request, artifactFixture.schedulesPublication,
@@ -81,9 +100,9 @@ import ClubhouseTransport
         return reply
     }
 
-    func previewArtifactChange(_ id: String, action: AnnexAgentArtifact.Change.Action) {
-        guard let change = try? artifactFixture.change(id, action: action) else { return }
-        continuation?.yield(.agentArtifact(hostID: Self.target.hostID, change))
+    func previewArtifactChange(_ id: String, action: AnnexAgentArtifact.Change.Action, target: CompanionTarget = CompanionPreviewService.target) {
+        guard let change = try? artifactFixture.change(id, action: action, target: target) else { return }
+        continuation?.yield(.agentArtifact(hostID: target.hostID, change))
     }
     #endif
 
@@ -510,6 +529,26 @@ import ClubhouseTransport
             ? "Incomplete input: synthetic request needs full review."
             : "Synthetic request for \(title). Full context stays in chat."
         return .init(id: id, toolName: "Bash", summary: summary, title: title, options: options)
+    }
+    #endif
+    #if DEBUG && canImport(CryptoKit)
+    /// `--companion-preview-periodic-refresh`: simulates live desktop status updates every 2 s and periodic
+    /// publication / worksheet changes for the open artifact scope.
+    private func periodicRefreshTick(_ tick: Int, for target: CompanionTarget) {
+        if let host = sentHosts.firstIndex(where: { $0.id == target.hostID }) {
+            let status: CompanionAgentStatus = tick % 2 == 0 ? .idle : .working
+            if target == Self.dispatcherTarget {
+                sentHosts[host].dispatcher?.agent?.status = status
+                continuation?.yield(.hosts(sentHosts))
+            } else if let project = sentHosts[host].projects.firstIndex(where: { $0.id == target.projectID }),
+                      let agent = sentHosts[host].projects[project].agents.firstIndex(where: { $0.id == target }) {
+                sentHosts[host].projects[project].agents[agent].status = status
+                continuation?.yield(.hosts(sentHosts))
+            }
+        }
+        if tick % 2 == 0 {
+            previewArtifactChange("tides", action: tick % 4 == 0 ? .data : .published, target: target)
+        }
     }
     #endif
     /// A running test command whose output grows, while read-only lookups start after it and fold into

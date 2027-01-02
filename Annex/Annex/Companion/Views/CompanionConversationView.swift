@@ -17,6 +17,7 @@ struct CompanionConversationView: View, Equatable {
     /// The full-screen Dispatcher supplies Close and Settings; do not add a third, hidden toolbar item.
     var hasExternalLeadingControls = false
     @Environment(\.companionDuoPresentation) private var duoPresentation
+    @Environment(\.companionOpenArtifacts) private var openArtifacts
     private var inSplitDetail: Bool { duoPresentation != nil }
     #if DEBUG
     /// Initial value only for the recovery component's private State; normal callers leave it false.
@@ -170,9 +171,11 @@ struct CompanionConversationView: View, Equatable {
         #if DEBUG
         .transformEnvironment(\.companionLayoutProbe) { $0 = $0?.scoped(isPrewarming ? "warm:\(target.agentID)" : target.agentID) }
         #endif
+        .sheet(item: $activeSheet, content: conversationSheet)
         .companionPerformanceChat(store: store, target: target, visible: !isPrewarming && (isVisible ?? true), counter: $performanceCounter)
         .onChange(of: isVisible) { _, visible in
             if visible == false {
+                activeSheet = nil
                 store.flushDrafts()
                 readingViewport.clearGeometry()
             }
@@ -309,7 +312,8 @@ struct CompanionConversationView: View, Equatable {
                             if store.agentArtifactScope(for: target) != nil {
                                 Button("Artifacts", systemImage: "square.stack.3d.up") {
                                     if duoPresentation?.wrappedValue.presentInDetail(.artifacts(target)) != true {
-                                        activeSheet = .artifacts
+                                        if let openArtifacts { openArtifacts(target) }
+                                        else { activeSheet = .artifacts }
                                     }
                                 }
                             }
@@ -361,7 +365,6 @@ struct CompanionConversationView: View, Equatable {
             }
         }
         .safeAreaBar(edge: .bottom, spacing: 0) { bottomBar(available: available.size) }
-        .sheet(item: $activeSheet, content: conversationSheet)
         .task(id: CompanionConversationLoadIdentity(target: target, prewarming: isPrewarming)) {
             guard !isPrewarming else { return }
             await store.loadOnOpen(target)
