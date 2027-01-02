@@ -403,7 +403,8 @@ import XCTest
         XCTAssertEqual(app.buttons["artifact-versions"].label, "v1")
         XCTAssertTrue(app.buttons["artifact-title"].label.contains("Tide Almanac"), app.buttons["artifact-title"].label)
         capture("19-presented-artifact")
-        let back = app.buttons["Back to artifacts"]
+        XCTAssertFalse(app.buttons["Back to artifacts"].exists, "From the bar, Back closes the sheet")
+        let back = app.buttons["Close"]
         waitAndTap(back, untilGone: app.buttons["artifact-versions"])
         XCTAssertTrue(element(app, "companion-composer").wait(for: \.isHittable, toEqual: true, timeout: 10))
         XCTAssertFalse(bar.exists, "Opening clears it")
@@ -436,6 +437,23 @@ import XCTest
         capture("21-presented-bar-landscape")
         waitAndTap(open, until: app.buttons["artifact-versions"])
         XCTAssertTrue(app.staticTexts["Cannon Beach"].waitForExistence(timeout: 20))
+    }
+
+    func testPresentedArtifactThatIsGoneSaysSoAndCloses() {
+        let app = openRiver(["--companion-preview-artifact-presented-missing"])
+        let (bar, open, _) = presentationControls(app)
+        XCTAssertTrue(bar.staticTexts["Retired Chart"].exists)
+        let failure = element(app, "companion-artifact-presentation-failure")
+        waitAndTap(open, until: failure)
+        XCTAssertEqual(failure.label, "This artifact is no longer available.")
+        XCTAssertTrue(app.staticTexts["Couldn’t open Retired Chart"].exists)
+        XCTAssertFalse(app.staticTexts["Check the connection to your computer and try again."].exists)
+        capture("22-presented-artifact-gone")
+        let close = app.buttons["companion-artifact-presentation-close"]
+        assertMinimumTarget(close, "Close")
+        waitAndTap(close, untilGone: failure)
+        XCTAssertTrue(element(app, "companion-composer").wait(for: \.isHittable, toEqual: true, timeout: 10))
+        XCTAssertFalse(bar.exists, "Opening cleared it, even though the artifact is gone")
     }
 
     func testNoPresentationBarWithoutTheFlag() {

@@ -167,9 +167,10 @@ import ClubhouseTransport
     /// Grant requests this connection saw resolved or answered, by host. A snapshot read before the answer can't bring
     /// one back; only its `grant_request:opened` (a lasting Allow that couldn't be saved) does. Cleared on reconnect.
     private var resolvedGrantRequests: [String: Set<String>] = [:]
-    /// Presentations this phone dismissed or opened, by host. A snapshot read before the desktop cleared one can't bring
-    /// it back. Kept across reconnects, as each presentation has its own id; cleared when the desktop restarts.
-    private var dismissedArtifactPresentations: [String: Set<String>] = [:]
+    /// Presentations dismissed, opened or closed, by host, under the control epoch they were seen in. A snapshot read
+    /// before the desktop cleared one, or a replayed `presented`, can't bring it back. Kept across reconnects; a new
+    /// epoch (the desktop restarted) starts empty, as ids can be reused.
+    private var dismissedArtifactPresentations: [String: (epoch: String?, ids: Set<String>)] = [:]
     /// The latest Dispatcher helper read per host. An older read that lands later is dropped.
     private var helperPermissionReads: [String: UUID] = [:]
 
@@ -1614,15 +1615,34 @@ import ClubhouseTransport
     /// and on dismiss. A desktop without the command only loses it here.
     func dismissArtifactPresentation(_ presentation: CompanionArtifactPresentation, clientCommandID: String) async throws {
         let hostID = presentation.hostID
-        dismissedArtifactPresentations[hostID, default: []].insert(presentation.id)
+        // Cleared and recorded before any wait: a second Open or Dismiss of the same presentation sends nothing.
+        let first = tombstoneArtifactPresentation(presentation.id, hostID: hostID)
         if hosts[hostID]?.artifactPresentations.contains(where: { $0.id == presentation.id }) == true {
             hosts[hostID]?.artifactPresentations.removeAll { $0.id == presentation.id }
             emitHosts()
         }
-        guard let caps = capabilities[hostID], caps.supportsArtifactPresentations,
+        guard first, let caps = capabilities[hostID], caps.supportsArtifactPresentations,
               caps.commands.contains(AnnexAgentArtifact.Presentation.dismissCommand) else { return }
         _ = try await execute(.dismissArtifactPresentation(agentID: presentation.entry.agentId, presentationID: presentation.id),
                               id: clientCommandID, hostID: hostID)
+    }
+    /// Records a cleared presentation under the current epoch. False when it was already recorded.
+    private func tombstoneArtifactPresentation(_ id: String, hostID: String) -> Bool {
+        let epoch = snapshotEpochs[hostID] ?? capabilities[hostID]?.epoch
+        var entry = dismissedArtifactPresentations[hostID] ?? (epoch, [])
+        if let epoch, entry.epoch != epoch { entry = (epoch, []) }
+        let inserted = entry.ids.insert(id).inserted
+        dismissedArtifactPresentations[hostID] = entry
+        return inserted
+    }
+    /// The cleared presentations that still apply under `epoch`. A different epoch retires them.
+    private func dismissedArtifactPresentationIDs(hostID: String, epoch: String?) -> Set<String> {
+        guard let entry = dismissedArtifactPresentations[hostID] else { return [] }
+        if let epoch, let recorded = entry.epoch, recorded != epoch {
+            dismissedArtifactPresentations[hostID] = nil
+            return []
+        }
+        return entry.ids
     }
     func dismissFinishedQuick(_ target: CompanionTarget, clientCommandID: String) async throws -> [CompanionFinishedRun] {
         try await changeFinishedQuick(.dismissFinishedQuick(projectID: target.projectID, agentID: target.agentID),
@@ -1796,6 +1816,7 @@ import ClubhouseTransport
     func remove(hostID: String) {
         registrationIntents.removeValue(forKey: hostID)
         consumedHelperRequests.remove(hostID: hostID)
+        dismissedArtifactPresentations.removeValue(forKey: hostID)
         roleOperations = roleOperations.filter { $0.key.hostID != hostID }
         workflowOperations = workflowOperations.filter { $0.key.hostID != hostID }
         policyReads = policyReads.filter { $0.key.target.hostID != hostID }
@@ -2265,6 +2286,7 @@ import ClubhouseTransport
         if case .resyncRequired(.serverRestart) = event {
             projectionOrder[hostID, default: .init()].resetForServerRestart()
             retireProjectionReads(hostID: hostID)
+            dismissedArtifactPresentations[hostID] = nil
         }
         if case .message(let envelope) = event {
             if envelope.isBaseline {
@@ -2316,7 +2338,7 @@ import ClubhouseTransport
                 let resolved = resolvedGrantRequests[hostID] ?? []
                 let requests = payload["grantRequests"] ?? .array([])
                 hosts[hostID]?.grantRequests = Self.grantRequests(from: requests, hostID: hostID, epoch: epoch).filter { !resolved.contains($0.id) }
-                let dismissed = dismissedArtifactPresentations[hostID] ?? []
+                let dismissed = dismissedArtifactPresentationIDs(hostID: hostID, epoch: epoch)
                 hosts[hostID]?.artifactPresentations = AnnexAgentArtifact.Presentation.list(payload[AnnexAgentArtifact.Presentation.snapshotField])
                     .filter { !dismissed.contains($0.presentationId) }.map { .init(hostID: hostID, entry: $0) }
                 snapshotEpochs[hostID] = epoch
@@ -2363,8 +2385,11 @@ import ClubhouseTransport
         case "grant_request:resolved":
             dropGrantRequests(payload["requestIds"].arrayValue.compactMap(\.string), hostID: hostID)
         case AnnexAgentArtifact.Presentation.event:
-            guard let change = AnnexAgentArtifact.PresentationChange.decode(payload),
-                  change.action != .presented || dismissedArtifactPresentations[hostID]?.contains(change.presentationId) != true,
+            guard let change = AnnexAgentArtifact.PresentationChange.decode(payload) else { return }
+            // A closed or dismissed id stays gone, even if its `presented` or an older snapshot arrives later.
+            if change.action != .presented { _ = tombstoneArtifactPresentation(change.presentationId, hostID: hostID) }
+            guard change.action != .presented
+                    || !dismissedArtifactPresentationIDs(hostID: hostID, epoch: envelope.controlEpoch ?? envelope.epoch).contains(change.presentationId),
                   let current = hosts[hostID]?.artifactPresentations else { return }
             let next = change.applied(to: current.map(\.entry)).map { CompanionArtifactPresentation(hostID: hostID, entry: $0) }
             guard next != current else { return }

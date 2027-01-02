@@ -305,11 +305,13 @@ import ClubhouseTransport
                 hosts[0].grantRequests = Self.importGrantRequests
             }
             #if DEBUG && canImport(CryptoKit)
-            // River asks to show Tide Almanac (`--companion-preview-artifact-presented`). Open and Dismiss clear it.
-            if ProcessInfo.processInfo.arguments.contains("--companion-preview-artifact-presented"),
+            // River asks to show Tide Almanac (`--companion-preview-artifact-presented`), or an artifact it deleted
+            // (`--companion-preview-artifact-presented-missing`). Open and Dismiss clear it.
+            let presentsMissing = ProcessInfo.processInfo.arguments.contains("--companion-preview-artifact-presented-missing")
+            if presentsMissing || ProcessInfo.processInfo.arguments.contains("--companion-preview-artifact-presented"),
                let index = hosts.firstIndex(where: { $0.id == Self.target.hostID }) {
                 hosts[index].artifactPresentationsSupported = true
-                hosts[index].artifactPresentations = [CompanionAgentArtifactFixture.presentation()]
+                hosts[index].artifactPresentations = [CompanionAgentArtifactFixture.presentation(missing: presentsMissing)]
             }
             #endif
             if Self.showsPinnedDecisions {

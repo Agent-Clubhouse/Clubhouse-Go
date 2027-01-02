@@ -474,6 +474,7 @@ import Observation
             retiredHosts[index].controlEpoch = nil
             retiredHosts[index].canControl = false
             retiredHosts[index].grantRequests.removeAll()
+            retiredHosts[index].artifactPresentations.removeAll()
         }
         // Publish the fully retired snapshot after the shutdown fences and attempt cleanup above.
         if !retiredHosts.isEmpty { hosts = retiredHosts }

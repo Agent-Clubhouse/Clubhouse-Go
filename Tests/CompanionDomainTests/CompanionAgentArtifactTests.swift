@@ -452,6 +452,91 @@ import Testing
         await #expect(throws: CompanionServiceError.self) { try await h.store.presentedArtifact(missing) }
     }
 
+    @Test func twoDismissesOfOnePresentationSendOneCommand() async throws {
+        let h = try await Self.start()
+        defer { h.stop() }
+        await h.transport.emit(Self.event("presented", Self.entry("p1")))
+        try await h.waitUntil { shown(h) == "p1" }
+        let presentation = try #require(h.store.artifactPresentation(for: h.target))
+        // Open and Dismiss at once, as two quick taps would.
+        async let open: Void = h.store.dismissArtifactPresentation(presentation)
+        async let dismiss: Void = h.store.dismissArtifactPresentation(presentation)
+        _ = await (open, dismiss)
+        #expect(shown(h) == nil)
+        #expect(await h.transport.executed.count == 1)
+        // The service records it before any wait too, whoever calls it.
+        try await h.service.dismissArtifactPresentation(presentation, clientCommandID: UUID().uuidString)
+        try await h.service.dismissArtifactPresentation(presentation, clientCommandID: UUID().uuidString)
+        #expect(await h.transport.executed.count == 1)
+        #expect(await h.transport.executed.first?.kind == .dismissArtifactPresentation(agentID: "agent", presentationID: "p1"))
+    }
+
+    @Test func aPresentationTheDesktopClosedOrDismissedNeverComesBack() async throws {
+        let h = try await Self.start()
+        defer { h.stop() }
+        func cleared(_ id: String, _ action: String) -> AnnexTransportEvent {
+            Self.event(action, ["agentId": .string("agent"), "projectId": .string("project"), "presentationId": .string(id)])
+        }
+        var marker = 0
+        /// A stale snapshot and a replayed `presented`, then proof both were applied: an event for another agent.
+        func replayStale(_ id: String) async throws {
+            marker += 1
+            await h.transport.emit(h.snapshotEvent(["artifactPresentations": .array([.object(Self.entry(id))])]))
+            await h.transport.emit(Self.event("presented", Self.entry(id)))
+            await h.transport.emit(Self.event("presented", Self.entry("marker-\(marker)", agent: "someone-else")))
+            try await h.waitUntil { h.host?.artifactPresentations.contains { $0.id == "marker-\(marker)" } == true }
+        }
+        for action in ["dismissed", "closed"] {
+            let id = "p-\(action)"
+            await h.transport.emit(Self.event("presented", Self.entry(id)))
+            try await h.waitUntil { shown(h) == id }
+            await h.transport.emit(cleared(id, action))
+            try await h.waitUntil { shown(h) == nil }
+            try await replayStale(id)
+            #expect(shown(h) == nil, "\(action)")
+        }
+        // Closed before this phone ever saw it presented.
+        await h.transport.emit(cleared("early", "closed"))
+        try await replayStale("early")
+        #expect(shown(h) == nil)
+        #expect(await h.transport.executed.isEmpty)
+    }
+
+    @Test func aRestartedDesktopMayReuseAnID() async throws {
+        let h = try await Self.start()
+        defer { h.stop() }
+        await h.transport.emit(Self.event("presented", Self.entry("p1")))
+        try await h.waitUntil { shown(h) == "p1" }
+        await h.store.dismissArtifactPresentation(try #require(h.store.artifactPresentation(for: h.target)))
+        #expect(shown(h) == nil)
+        // The desktop restarts: its snapshot reuses "p1" for a new presentation.
+        await h.transport.setEpoch("epoch-2")
+        await h.transport.emit(.resyncRequired(.serverRestart))
+        try await h.waitUntil { h.host?.controlEpoch == "epoch-2" && h.host?.connection == .connected }
+        await h.transport.emit(h.snapshotEvent(["artifactPresentations": .array([.object(Self.entry("p1"))])]))
+        try await h.waitUntil { shown(h) == "p1" }
+    }
+
+    @Test func aSnapshotFromANewEpochRetiresTheClearedIDs() async throws {
+        let h = try await Self.start()
+        defer { h.stop() }
+        func snapshot(epoch: String) -> AnnexTransportEvent {
+            guard case .message(let envelope) = h.snapshotEvent(["artifactPresentations": .array([.object(Self.entry("p1"))])])
+            else { return .resyncRequired(.reconnected) }
+            return .message(.init(type: envelope.type, payload: envelope.payload, epoch: epoch))
+        }
+        await h.transport.emit(snapshot(epoch: "epoch"))
+        try await h.waitUntil { shown(h) == "p1" }
+        await h.store.dismissArtifactPresentation(try #require(h.store.artifactPresentation(for: h.target)))
+        await h.transport.emit(snapshot(epoch: "epoch"))
+        await h.transport.emit(Self.event("presented", Self.entry("marker", agent: "someone-else")))
+        try await h.waitUntil { h.host?.artifactPresentations.contains { $0.id == "marker" } == true }
+        #expect(shown(h) == nil, "Same epoch: still cleared")
+        await h.transport.setEpoch("epoch-2")
+        await h.transport.emit(snapshot(epoch: "epoch-2"))
+        try await h.waitUntil { shown(h) == "p1" }
+    }
+
     @Test func theNameIsSanitised() {
         #expect(CompanionArtifactPresentation.prompt(name: "River") == "River would like to show you something")
         #expect(CompanionArtifactPresentation.prompt(name: "  Ri\nver\u{0007} ") == "Ri ver would like to show you something")
@@ -461,6 +546,9 @@ import Testing
         let untitled = CompanionArtifactPresentation(hostID: "h", entry: .init(agentId: "a", projectId: "p", presentationId: "x", artifactId: "t",
             ownerAgentId: "a", ownerProjectId: "p", version: nil, title: "  ", presentedAt: 0))
         #expect(untitled.title == "Untitled Artifact")
+        let long = CompanionArtifactPresentation(hostID: "h", entry: .init(agentId: "a", projectId: "p", presentationId: "x", artifactId: "t",
+            ownerAgentId: "a", ownerProjectId: "p", version: nil, title: "Tide\nAlmanac\r\u{0000}v2\u{2028}", presentedAt: 0))
+        #expect(long.title == "Tide Almanac  v2")
     }
 
     @Test func thePreviewFixtureHasRiverPresentingTidesV1() async throws {

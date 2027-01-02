@@ -5,6 +5,7 @@ import ClubhouseTransport
 struct CompanionAgentArtifactViewer: View {
     let store: CompanionStore
     let scope: CompanionAgentArtifactScope
+    private let backLabel: String
     @Environment(\.dismiss) private var dismiss
     @State private var items: [AnnexAgentArtifact.Summary]
     @State private var selection: CompanionAgentArtifactSelection
@@ -74,9 +75,11 @@ struct CompanionAgentArtifactViewer: View {
     private var commentsSupported: Bool { !selection.deleted && store.agentArtifactCommentsSupported(for: scope) }
     private var isComposing: Bool { if case .compose = card { true } else { false } }
 
-    /// `version` opens one the artifact lists instead of its latest, as a presentation asks.
+    /// `version` opens one the artifact lists instead of its latest, as a presentation asks. `backLabel` names the Back
+    /// button for VoiceOver where it closes a sheet rather than returning to the list.
     init(store: CompanionStore, scope: CompanionAgentArtifactScope, items: [AnnexAgentArtifact.Summary], initial: AnnexAgentArtifact.Summary,
-         version: Int? = nil) {
+         version: Int? = nil, backLabel: String = "Back to artifacts") {
+        self.backLabel = backLabel
         self.store = store
         self.scope = scope
         _items = State(initialValue: items)
@@ -157,7 +160,7 @@ struct CompanionAgentArtifactViewer: View {
     private var bar: some View {
         HStack(spacing: 0) {
             Button { dismiss() } label: { Image(systemName: "chevron.backward").frame(width: 44, height: 44) }
-                .accessibilityLabel("Back to artifacts")
+                .accessibilityLabel(backLabel)
             Menu {
                 ForEach(items) { item in
                     Button {
