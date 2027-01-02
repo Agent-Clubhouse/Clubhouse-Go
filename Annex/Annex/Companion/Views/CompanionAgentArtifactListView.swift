@@ -1,6 +1,23 @@
 import SwiftUI
 import ClubhouseTransport
 
+/// Presents the artifacts sheet outside an enclosing NavigationStack whose root contains a GeometryReader.
+struct CompanionOpenArtifactsAction {
+    let open: @MainActor (CompanionTarget) -> Void
+    @MainActor func callAsFunction(_ target: CompanionTarget) { open(target) }
+}
+
+private struct CompanionOpenArtifactsActionKey: EnvironmentKey {
+    static let defaultValue: CompanionOpenArtifactsAction? = nil
+}
+
+extension EnvironmentValues {
+    var companionOpenArtifacts: CompanionOpenArtifactsAction? {
+        get { self[CompanionOpenArtifactsActionKey.self] }
+        set { self[CompanionOpenArtifactsActionKey.self] = newValue }
+    }
+}
+
 /// Supply close at the root of a sheet or inspector. Pushed lists use the stack's Back button.
 struct CompanionAgentArtifactListView: View {
     let store: CompanionStore

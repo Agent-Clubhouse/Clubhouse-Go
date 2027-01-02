@@ -96,6 +96,75 @@ import XCTest
         assertViewerSurvivesRefreshes(app)
     }
 
+    /// An open artifact in the Dispatcher chat (root of a NavigationStack) must stay open through rotation and live refreshes.
+    func testDispatcherArtifactViewerSurvivesRotationAndRefreshes() {
+        continueAfterFailure = false
+        let app = launchApp([
+            "--companion-preview", "--companion-preview-start-home",
+            "--companion-preview-dispatcher", "--companion-preview-dispatcher-artifacts",
+            "--companion-preview-periodic-refresh", "--companion-preview-hide-banner"
+        ])
+        let dispatcherTab = element(app, "companion-dispatcher-launch")
+        XCTAssertTrue(dispatcherTab.waitForExistence(timeout: 15))
+        let actions = element(app, "conversation-actions-menu")
+        waitAndTap(dispatcherTab, until: actions)
+        waitAndTap(actions, until: app.buttons["Artifacts"])
+        let row = app.buttons["artifact-row-tides"]
+        waitAndTap(app.buttons["Artifacts"], until: row)
+        let versions = app.buttons["artifact-versions"]
+        waitAndTap(row, until: versions)
+
+        // Confirm live periodic publishes actually reach the open viewer.
+        XCTAssertTrue(app.buttons["artifact-open-latest"].waitForExistence(timeout: 12))
+
+        defer { XCUIDevice.shared.orientation = .portrait }
+        XCUIDevice.shared.orientation = .landscapeLeft
+        XCTAssertTrue(waitFor(app, NSPredicate { _, _ in app.frame.width > app.frame.height }, timeout: 12))
+        XCTAssertTrue(versions.exists, "The open artifact must stay open after rotating to landscape")
+        XCTAssertFalse(row.isHittable, "The artifact list must not replace the open viewer in landscape")
+        Thread.sleep(forTimeInterval: 3)
+        XCTAssertTrue(versions.exists, "The open artifact must stay open through refreshes in landscape")
+        XCTAssertFalse(row.isHittable, "The artifact list must not return during landscape refreshes")
+
+        XCUIDevice.shared.orientation = .portrait
+        XCTAssertTrue(waitFor(app, NSPredicate { _, _ in app.frame.height > app.frame.width }, timeout: 12))
+        XCTAssertTrue(versions.exists, "The open artifact must stay open after rotating back to portrait")
+        XCTAssertFalse(row.isHittable, "The artifact list must not replace the open viewer in portrait")
+    }
+
+    /// A pushed agent chat inside the Dispatcher stack inherits the hosted artifacts presenter for its own target and survives rotation.
+    func testPushedDispatcherAgentArtifactsOpenRightTargetAndSurviveRotation() {
+        continueAfterFailure = false
+        let app = launchApp([
+            "--companion-preview", "--companion-preview-start-home",
+            "--companion-preview-dispatcher", "--companion-preview-dispatcher-artifacts",
+            "--companion-preview-hide-banner"
+        ])
+        let dispatcherTab = element(app, "companion-dispatcher-launch")
+        XCTAssertTrue(dispatcherTab.waitForExistence(timeout: 15))
+        let viewRiver = app.buttons["View River"]
+        waitAndTap(dispatcherTab, until: viewRiver)
+        let actions = element(app, "conversation-actions-menu")
+        waitAndTap(viewRiver, until: app.navigationBars["River"])
+        waitAndTap(actions, until: app.buttons["Artifacts"])
+        let row = app.buttons["artifact-row-tides"]
+        waitAndTap(app.buttons["Artifacts"], until: row)
+        XCTAssertTrue(app.staticTexts["Published by River"].waitForExistence(timeout: 5), "Pushed agent chat must open its own artifacts, not the Dispatcher's")
+        XCTAssertFalse(app.staticTexts["Published by Dispatcher"].exists)
+        let versions = app.buttons["artifact-versions"]
+        waitAndTap(row, until: versions)
+
+        defer { XCUIDevice.shared.orientation = .portrait }
+        XCUIDevice.shared.orientation = .landscapeLeft
+        XCTAssertTrue(waitFor(app, NSPredicate { _, _ in app.frame.width > app.frame.height }, timeout: 12))
+        XCTAssertTrue(versions.exists, "Pushed Dispatcher agent's artifact must stay open in landscape")
+        XCTAssertFalse(row.isHittable, "The artifact list must not replace the open viewer in landscape")
+        XCUIDevice.shared.orientation = .portrait
+        XCTAssertTrue(waitFor(app, NSPredicate { _, _ in app.frame.height > app.frame.width }, timeout: 12))
+        XCTAssertTrue(versions.exists, "Pushed Dispatcher agent's artifact must stay open after returning to portrait")
+        XCTAssertFalse(row.isHittable, "The artifact list must not replace the open viewer in portrait")
+    }
+
     /// A transient list refresh failure on a background publication must not replace a ready artifact list with retry.
     func testArtifactListSurvivesTransientRefreshFailure() {
         let app = openActions(for: "river", ["--companion-preview-periodic-refresh", "--companion-preview-artifact-refresh-failure"])

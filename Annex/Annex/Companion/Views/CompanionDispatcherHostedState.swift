@@ -170,6 +170,7 @@ struct CompanionDispatcherHostedView: View {
     @Bindable var store: CompanionStore
     var preferences: CompanionPreferences
     var state: CompanionDispatcherHostedState
+    @State private var artifactsTarget: CompanionTarget?
 
     var body: some View {
         let _ = state.debugProbeIdentity
@@ -201,6 +202,16 @@ struct CompanionDispatcherHostedView: View {
                             .companionVoiceReturnInset()
                     }
                 }
+        }
+        .environment(\.companionOpenArtifacts, CompanionOpenArtifactsAction { artifactsTarget = $0 })
+        .sheet(item: $artifactsTarget) { target in
+            NavigationStack {
+                CompanionAgentArtifactListView(store: store, target: target, close: { artifactsTarget = nil })
+            }
+            .companionTheme(preferences.theme(forHost: target.hostID, metadata: store.hostMetadata(for: target)))
+        }
+        .onChange(of: state.isPresented) { _, presented in
+            if !presented { artifactsTarget = nil }
         }
         .accessibilityAction(.escape) { state.actions.closeDispatcher() }
         .environment(\.scenePhase, state.scenePhase)
