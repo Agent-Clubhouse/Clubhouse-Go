@@ -3,8 +3,6 @@
   "kind": "whole-file Store/projector/value closure; Darwin services stay on Mac",
   "sources": [
     "Annex/Annex/Companion/Domain/CompanionActionsAndImports.swift",
-    "Annex/Annex/Companion/Domain/CompanionAgentArtifactComments.swift",
-    "Annex/Annex/Companion/Domain/CompanionAgentArtifactModels.swift",
     "Annex/Annex/Companion/Domain/CompanionAgentBufferPresentation.swift",
     "Annex/Annex/Companion/Domain/CompanionAgentDetails.swift",
     "Annex/Annex/Companion/Domain/CompanionAgentFace.swift",
