@@ -67,6 +67,13 @@ import ClubhouseTransport
     func agentArtifact(_ request: AnnexAgentArtifact.Request, scope: CompanionAgentArtifactScope) async throws -> AnnexAgentArtifact.Reply {
         guard artifactFixture.scope(scope.target) == scope else { throw AnnexTransportError.disconnected }
         let (reply, change) = try artifactFixture.request(request)
+        #if DEBUG
+        // Starts once artifacts are first read, so Home's rows hold still while a test opens the conversation.
+        if !periodicRefreshStarted, ProcessInfo.processInfo.arguments.contains("--companion-preview-periodic-refresh") {
+            periodicRefreshStarted = true
+            Task { [weak self] in await self?.periodicRefresh() }
+        }
+        #endif
         if let change { continuation?.yield(.agentArtifact(hostID: scope.target.hostID, change)) }
         #if DEBUG
         if case .data("tides", .get) = request, artifactFixture.schedulesPublication,
@@ -500,6 +507,29 @@ import ClubhouseTransport
             ? "Incomplete input: synthetic request needs full review."
             : "Synthetic request for \(title). Full context stays in chat."
         return .init(id: id, toolName: "Bash", summary: summary, title: title, options: options)
+    }
+    #endif
+    #if DEBUG
+    /// `--companion-preview-periodic-refresh`: what a live desktop sends while River works. Its catalog status flips
+    /// every 2 s (the live service's status patches and 30 s safety refresh), and every 6 s River publishes a new
+    /// version of "tides" and saves worksheet data.
+    private var periodicRefreshStarted = false
+    private func periodicRefresh() async {
+        var tick = 0
+        while !Task.isCancelled {
+            try? await AnnexClock.live.sleep(.seconds(2))
+            tick += 1
+            if let host = sentHosts.firstIndex(where: { $0.id == Self.target.hostID }),
+               let project = sentHosts[host].projects.firstIndex(where: { $0.id == Self.target.projectID }),
+               let agent = sentHosts[host].projects[project].agents.firstIndex(where: { $0.id == Self.target }) {
+                sentHosts[host].projects[project].agents[agent].status = tick % 2 == 0 ? .idle : .working
+                continuation?.yield(.hosts(sentHosts))
+            }
+            if tick % 3 == 0 {
+                previewArtifactChange("tides", action: tick % 6 == 0 ? .published : .data)
+            }
+            print("PERIODIC_REFRESH tick=\(tick)")
+        }
     }
     #endif
     /// A running test command whose output grows, while read-only lookups start after it and fold into
