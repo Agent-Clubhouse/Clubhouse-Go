@@ -72,7 +72,7 @@ import ClubhouseTransport
         if let hit = cache[key] { remember(hit, for: key); return hit }
         let token = UUID(); active = token
         var snapshot: Data?
-        let coordinator = CompanionHTMLSandbox.Coordinator(stopped: { _ in }, stylesheets: stylesheets)
+        let coordinator = CompanionHTMLSandbox.Coordinator(stopped: { _ in }, stylesheets: stylesheets, watchdogs: .callerManaged)
         thumbnailCoordinator = coordinator
         let view = CompanionHTMLSandbox.makeWebView(coordinator: coordinator, scripts: false)
         view.frame = CGRect(x: 0, y: 0, width: 390, height: 640)

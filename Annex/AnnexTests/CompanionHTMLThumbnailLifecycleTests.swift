@@ -396,6 +396,8 @@ import WebKit
         XCTAssertNil(result)
     }
     func testEnteringTheBackgroundEndsARealRenderWithoutCachingIt() async throws {
+        let releaseWarmUp = try await CompanionHTMLWebKitTestSupport.warmUpAndHold(in: self)
+        defer { releaseWarmUp() }
         let path = "background-" + UUID().uuidString, source = "<p>Background</p>"
         let before = try XCTUnwrap(CompanionHTMLThumbnail.visibleAppEpoch)
         var interrupted: CompanionHTMLSandbox.Coordinator?
@@ -409,6 +411,67 @@ import WebKit
         XCTAssertNil(CompanionHTMLThumbnail.cache[CompanionHTMLThumbnail.key(path: path, source: source, dark: false)])
         let again = await CompanionHTMLThumbnail.render(path: path, source: source, dark: false, timeout: 15, launchTimeout: 30)
         XCTAssertNotNil(again, "The next render starts cleanly")
+    }
+    func testThumbnailLaunchExceeding15SecondsSucceedsBeforeLaunchTimeout() async throws {
+        let releaseWarmUp = try await CompanionHTMLWebKitTestSupport.warmUpAndHold(in: self)
+        defer { releaseWarmUp() }
+        var delayedLoad: Task<Void, Never>?
+        defer { delayedLoad?.cancel() }
+        var coordinator: CompanionHTMLSandbox.Coordinator?
+        var setupArmedAtAdmission = false
+        var watchdogArmedAtSnapshot = false
+        var heartbeatArmedAtSnapshot = false
+        let path = "slow-15s-" + UUID().uuidString
+        let snapshot = await CompanionHTMLThumbnail.render(
+            path: path,
+            source: "<p>Slow launch</p>",
+            dark: false,
+            timeout: 15,
+            launchTimeout: 30,
+            afterAdmission: { coord in
+                coordinator = coord
+                setupArmedAtAdmission = coord.setupWatchdog != nil
+                let view = coord.webView
+                coord.webView = nil
+                delayedLoad = Task { @MainActor in
+                    // Exceeds Coordinator's 15 s foreground setup watchdog while staying within launchTimeout (30 s).
+                    try? await Task.sleep(for: .milliseconds(15500))
+                    guard !Task.isCancelled, !coord.retired, let view else { return }
+                    coord.webView = view
+                    coord.update(source: "<p>Slow launch served</p>")
+                }
+            },
+            afterSnapshot: {
+                watchdogArmedAtSnapshot = coordinator?.watchdog != nil
+                heartbeatArmedAtSnapshot = coordinator?.heartbeat != nil
+            }
+        )
+        XCTAssertNotNil(snapshot, "Thumbnail launch exceeding 15 s must succeed before launchTimeout 30 s")
+        XCTAssertEqual(coordinator?.watchdogs, .callerManaged)
+        XCTAssertFalse(setupArmedAtAdmission, "Caller-managed thumbnail render must not arm the 15 s foreground setupWatchdog")
+        XCTAssertFalse(watchdogArmedAtSnapshot, "Caller-managed thumbnail render must not arm the 5 s foreground JS probe watchdog")
+        XCTAssertFalse(heartbeatArmedAtSnapshot, "Caller-managed thumbnail render must not schedule foreground JS heartbeat polls")
+    }
+    func testNonThumbnailSandboxStillArmsSetupWatchdogAndHeartbeat() async throws {
+        let releaseWarmUp = try await CompanionHTMLWebKitTestSupport.warmUpAndHold(in: self)
+        defer { releaseWarmUp() }
+        let coordinator = CompanionHTMLSandbox.Coordinator(stopped: { XCTFail("Unexpected stop: \($0)") })
+        let view = CompanionHTMLSandbox.makeWebView(coordinator: coordinator)
+        let close = try await CompanionHTMLWebKitTestSupport.mount(view, in: self)
+        defer { coordinator.retire(); close(); withExtendedLifetime(view) {} }
+
+        coordinator.update(source: "<p>Managed preview</p>")
+        XCTAssertEqual(coordinator.watchdogs, .managed)
+        XCTAssertNotNil(coordinator.setupWatchdog, "Non-thumbnail sandbox must still arm the 15 s setup watchdog")
+
+        let committed = await eventually(timeout: .seconds(15)) { coordinator.hasCommitted }
+        XCTAssertTrue(committed, "Managed sandbox must commit")
+        XCTAssertNil(coordinator.setupWatchdog, "Setup watchdog must clear once committed")
+
+        let heartbeatRunning = await eventually(timeout: .seconds(5)) {
+            coordinator.watchdog != nil || coordinator.heartbeat != nil
+        }
+        XCTAssertTrue(heartbeatRunning, "Non-thumbnail sandbox must still arm its post-commit JS heartbeat/watchdog")
     }
     func testForegroundAdmissionChangesTheIdleEpoch() throws {
         let before = try XCTUnwrap(CompanionHTMLThumbnail.idleForegroundEpoch)
@@ -441,13 +504,18 @@ import WebKit
     func testWebKitThatNeverServesStopsAtTheLaunchBound() async {
         let started = ContinuousClock.now
         var hung: CompanionHTMLSandbox.Coordinator?
-        let snapshot = await CompanionHTMLThumbnail.render(path: "hung-" + UUID().uuidString, source: "<p>Hung</p>",
+        let path = "hung-" + UUID().uuidString, source = "<p>Hung</p>"
+        let snapshot = await CompanionHTMLThumbnail.render(path: path, source: source,
             dark: false, timeout: 60, launchTimeout: 0.3, afterAdmission: { coordinator in
                 hung = coordinator
                 coordinator.webView = nil // The pending load finds no view, so the document is never requested.
             })
         XCTAssertNil(snapshot)
         XCTAssertEqual(hung?.retired, true)
+        XCTAssertEqual(hung?.watchdogs, .callerManaged)
+        XCTAssertNil(hung?.setupWatchdog)
+        XCTAssertNil(CompanionHTMLThumbnail.cache[CompanionHTMLThumbnail.key(path: path, source: source, dark: false)],
+                     "A launch-timed-out thumbnail render must never be cached")
         XCTAssertLessThan(started.duration(to: .now), .seconds(20), "The render budget must not extend a hung launch")
     }
     private func mount(_ model: ThumbnailRequestHarness, references: [CompanionContentReference]) throws -> UIWindow {

@@ -213,6 +213,13 @@ import WebKit
         private(set) var deniedPopups = 0
         private(set) var deniedDownloads = 0
         private static weak var active: Coordinator?
+        /// Whether this coordinator owns its 15 s setup watchdog and 5 s JS heartbeat, or the caller owns
+        /// all launch and render deadlines (only `CompanionHTMLThumbnail.render`).
+        enum WatchdogPolicy: Equatable, Sendable {
+            case managed
+            case callerManaged
+        }
+        let watchdogs: WatchdogPolicy
         private let ownerID: UUID
         private var admitted = false
         private(set) var openSibling: (@MainActor (Result<String, any Error>) -> Void)?
@@ -221,10 +228,11 @@ import WebKit
              terminated: (@MainActor (String) -> Void)? = nil,
              onZoomScaleChange: (@MainActor @Sendable (CGFloat) -> Void)? = nil,
              siblings: Siblings? = nil, stylesheets: CompanionHTMLStylesheets? = nil,
+             watchdogs: WatchdogPolicy = .managed,
              compileRules: @escaping RuleCompiler = { identifier, source in
                  try await WKContentRuleListStore.default().compileContentRuleList(forIdentifier: identifier, encodedContentRuleList: source)
              }) {
-            self.ownerID = ownerID; self.stopped = stopped; self.terminated = terminated; self.onZoomScaleChange = onZoomScaleChange; self.compileRules = compileRules
+            self.ownerID = ownerID; self.stopped = stopped; self.terminated = terminated; self.onZoomScaleChange = onZoomScaleChange; self.watchdogs = watchdogs; self.compileRules = compileRules
             document = Document(siblings: siblings.map { CompanionHTMLSiblingLoader($0.source) }, stylesheets: stylesheets)
             openSibling = stylesheets == nil ? siblings?.open : nil
         }
@@ -323,6 +331,7 @@ import WebKit
         // Both watchdogs stay off `AnnexClock.after`: the deadline is fixed when armed, so a busy main actor can't extend it.
         func armSetupWatchdog(limit: Duration = .seconds(setupWatchdogSeconds)) {
             setupWatchdog?.cancel(); setupWatchdog = nil
+            guard watchdogs == .managed else { return }
             guard !paused else { setupLeft = limit; return }
             let generation = generation
             let deadline = ContinuousClock.now.advanced(by: limit)
@@ -362,8 +371,9 @@ import WebKit
             }
         }
         func ping() {
-            // A chat card with sibling files has a sandbox that refuses every script, this probe included. Its render has its own deadline.
-            guard !retired, !paused, hasCommitted, pendingProbe == nil, document.stylesheets?.assets.isEmpty != false, let webView else { return }
+            // A chat card with sibling files has a sandbox that refuses every script, this probe included.
+            // Caller-managed thumbnail renders enforce their own deadlines in CompanionHTMLThumbnail.
+            guard !retired, !paused, watchdogs == .managed, hasCommitted, pendingProbe == nil, document.stylesheets?.assets.isEmpty != false, let webView else { return }
             let probe = UUID(); pendingProbe = probe
             heartbeat?.cancel(); heartbeat = nil
             // Only an actual outstanding probe has a response deadline. A delayed idle
