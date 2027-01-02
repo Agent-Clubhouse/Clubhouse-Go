@@ -215,6 +215,12 @@ struct CompanionDispatcherHostedView: View {
         .onChange(of: state.isPresented) { _, presented in
             if !presented { artifactsTarget = nil }
         }
+        .onChange(of: state.dispatcherHostID) { _, _ in
+            artifactsTarget = nil
+        }
+        .onChange(of: state.composerFocus) { _, focus in
+            if focus != nil { artifactsTarget = nil }
+        }
         .accessibilityAction(.escape) { state.actions.closeDispatcher() }
         .environment(\.scenePhase, state.scenePhase)
         .environment(\.dynamicTypeSize, state.dynamicTypeSize)

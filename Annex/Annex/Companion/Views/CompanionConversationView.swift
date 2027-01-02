@@ -175,6 +175,7 @@ struct CompanionConversationView: View, Equatable {
         .companionPerformanceChat(store: store, target: target, visible: !isPrewarming && (isVisible ?? true), counter: $performanceCounter)
         .onChange(of: isVisible) { _, visible in
             if visible == false {
+                activeSheet = nil
                 store.flushDrafts()
                 readingViewport.clearGeometry()
             }
