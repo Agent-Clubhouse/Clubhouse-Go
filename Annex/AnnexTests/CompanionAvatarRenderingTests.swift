@@ -44,6 +44,17 @@ import ClubhouseTransport
         let reference = try XCTUnwrap(catalog.agents[agentID])
         let decoded = await CompanionIconStore.shared.image(for: reference, points: 32)
         XCTAssertNotNil(decoded, "The image case must actually decode through the bounded store")
+        let window = UIWindow(windowScene: scene)
+        window.frame = CGRect(x: 0, y: 0, width: 360, height: 240)
+        let hosting = UIHostingController(rootView: AnyView(EmptyView()))
+        window.rootViewController = hosting
+        defer {
+            window.isHidden = true
+            window.rootViewController = nil
+            originalKeyWindow?.makeKey()
+        }
+        window.makeKeyAndVisible()
+
         for appearance in ["Colour", "Emoji", "Image", "Icon-omitted snapshot"] {
             let showsImage = appearance == "Image" || appearance == "Icon-omitted snapshot"
             var agent = try XCTUnwrap(host.dispatcher?.liveAgent)
@@ -75,51 +86,68 @@ import ClubhouseTransport
             .companionTheme(.clubhouse)
             .environment(\.colorScheme, .light)
             .ignoresSafeArea()
+            .id(appearance)
             // Host the navigation row in UIKit. ImageRenderer cannot reliably rasterize NavigationLink.
-            let window = UIWindow(windowScene: scene)
-            window.frame = CGRect(x: 0, y: 0, width: 360, height: 240)
-            let hosting = UIHostingController(rootView: content)
-            window.rootViewController = hosting
-            defer {
-                window.isHidden = true
-                window.rootViewController = nil
-                originalKeyWindow?.makeKey()
-            }
-            window.makeKeyAndVisible()
+            let hitsBefore = await CompanionIconStore.shared.statistics.hits
+            hosting.rootView = AnyView(content)
+            hosting.view.layoutIfNeeded()
             let image: UIImage
             if showsImage {
-                image = try await expectProfilePixels(in: hosting.view)
+                image = try await expectProfilePixels(in: hosting.view, hitsBefore: hitsBefore)
             } else {
-                try await Task.sleep(for: .milliseconds(100))
                 image = snapshot(hosting.view)
+                XCTAssertEqual(try profilePixelArea(in: image, panel: Self.rowPanel), 0, "\(appearance) must not render cyan profile pixels in pinned row")
+                XCTAssertEqual(try profilePixelArea(in: image, panel: Self.senderPanel), 0, "\(appearance) must not render cyan profile pixels in routed sender")
             }
             XCTAssertGreaterThan(image.size.width, 0, "\(appearance) must render both row and sender")
             attach(image, named: "Dispatcher custom \(appearance.lowercased()): pinned row and sender")
         }
     }
 
+    // These panels belong to this fixed-size fixture, not to production avatar coordinates.
+    private static let rowPanel = CGRect(x: 16, y: 16, width: 328, height: 64)
+    private static let senderPanel = CGRect(x: 16, y: 100, width: 328, height: 96)
+
     private func snapshot(_ view: UIView) -> UIImage {
         view.window?.layoutIfNeeded()
         view.layoutIfNeeded()
-        return UIGraphicsImageRenderer(bounds: view.bounds).image { context in
-            view.layer.render(in: context.cgContext)
+        return UIGraphicsImageRenderer(bounds: view.bounds).image { _ in
+            // SwiftUI can defer display after layout and the cached-image task have completed.
+            view.drawHierarchy(in: view.bounds, afterScreenUpdates: true)
         }
     }
 
-    private func expectProfilePixels(in view: UIView, file: StaticString = #filePath, line: UInt = #line) async throws -> UIImage {
-        // These panels belong to this fixed-size fixture, not to production avatar coordinates.
-        let rowPanel = CGRect(x: 16, y: 16, width: 328, height: 64)
-        let senderPanel = CGRect(x: 16, y: 100, width: 328, height: 96)
+    private func expectProfilePixels(in view: UIView, hitsBefore: Int, file: StaticString = #filePath, line: UInt = #line) async throws -> UIImage {
         let deadline = ContinuousClock.now.advanced(by: .seconds(2))
-        var image: UIImage
-        var rowArea: CGFloat = 0, senderArea: CGFloat = 0
-        repeat {
+        // Wait for both CompanionIconPicture tasks (pinned row + routed sender) to read from the bounded store,
+        // sharing the 2 s deadline with the display readback below.
+        while await CompanionIconStore.shared.statistics.hits < hitsBefore + 2, ContinuousClock.now < deadline {
+            try await Task.sleep(for: .milliseconds(10))
+        }
+        let hitsAfter = await CompanionIconStore.shared.statistics.hits
+        XCTAssertGreaterThanOrEqual(hitsAfter, hitsBefore + 2,
+                                    "Both pinned row and routed sender must load the cached profile image independently",
+                                    file: file, line: line)
+        var image = snapshot(view)
+        var rowArea = try profilePixelArea(in: image, panel: Self.rowPanel)
+        var senderArea = try profilePixelArea(in: image, panel: Self.senderPanel)
+        if rowArea < 100 || senderArea < 100 {
+            let remaining = ContinuousClock.now.duration(to: deadline)
+            let remainingSeconds = max(0, Double(remaining.components.seconds) + Double(remaining.components.attoseconds) / 1e18)
+            if remainingSeconds > 0 {
+                _ = await MainQueueConditionPoll.run(timeout: remainingSeconds) {
+                    image = self.snapshot(view)
+                    rowArea = (try? self.profilePixelArea(in: image, panel: Self.rowPanel)) ?? 0
+                    senderArea = (try? self.profilePixelArea(in: image, panel: Self.senderPanel)) ?? 0
+                    return rowArea >= 100 && senderArea >= 100
+                }
+            }
+        }
+        if rowArea < 100 || senderArea < 100 {
             image = snapshot(view)
-            rowArea = try profilePixelArea(in: image, panel: rowPanel)
-            senderArea = try profilePixelArea(in: image, panel: senderPanel)
-            if rowArea >= 100 && senderArea >= 100 { break }
-            try await Task.sleep(for: .milliseconds(10)) // Await both visible cached-image tasks.
-        } while ContinuousClock.now < deadline
+            rowArea = try profilePixelArea(in: image, panel: Self.rowPanel)
+            senderArea = try profilePixelArea(in: image, panel: Self.senderPanel)
+        }
         print("AVATAR_PROFILE_PIXELS rowPointArea=\(rowArea) senderPointArea=\(senderArea)")
         XCTAssertGreaterThanOrEqual(rowArea, 100, "Pinned row must render the cyan profile image over its emoji", file: file, line: line)
         XCTAssertGreaterThanOrEqual(senderArea, 100, "Routed sender must render the cyan profile image over its emoji", file: file, line: line)
