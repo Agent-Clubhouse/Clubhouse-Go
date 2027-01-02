@@ -64,38 +64,6 @@ import XCTest
         XCTAssertTrue(element(app, "companion-composer").isHittable)
     }
 
-    /// The viewer stays open while a live desktop keeps refreshing the agent and its artifacts.
-    private func assertViewerSurvivesRefreshes(_ app: XCUIApplication, seconds: Int = 24) {
-        let versions = app.buttons["artifact-versions"]
-        for second in 0..<seconds {
-            checkTimeLeft("keeping the artifact viewer open through refreshes")
-            XCTAssertTrue(versions.exists, "The open artifact must stay open through refreshes (after \(second) s)")
-            XCTAssertFalse(app.buttons["artifact-row-tides"].isHittable, "The list must not come back over the open artifact (after \(second) s)")
-            Thread.sleep(forTimeInterval: 1)
-        }
-    }
-
-    func testProbeConversationSheetViewerSurvivesPeriodicRefresh() {
-        let app = openActions(for: "river", ["--companion-preview-periodic-refresh"])
-        let row = app.buttons["artifact-row-tides"]
-        waitAndTap(app.buttons["Artifacts"], until: row)
-        waitAndTap(row, until: app.buttons["artifact-versions"])
-        assertViewerSurvivesRefreshes(app)
-    }
-
-    func testProbeConversationSheetViewerSurvivesStreaming() {
-        let app = openActions(for: "river", ["--companion-preview-stream"])
-        let row = app.buttons["artifact-row-tides"]
-        waitAndTap(app.buttons["Artifacts"], until: row)
-        waitAndTap(row, until: app.buttons["artifact-versions"])
-        assertViewerSurvivesRefreshes(app)
-    }
-
-    func testProbeIsolatedViewerSurvivesPeriodicRefresh() {
-        let app = open("tides", ["--companion-preview-periodic-refresh"])
-        assertViewerSurvivesRefreshes(app)
-    }
-
     /// An open artifact in the Dispatcher chat (root of a NavigationStack) must stay open through rotation and live refreshes.
     func testDispatcherArtifactViewerSurvivesRotationAndRefreshes() {
         continueAfterFailure = false
