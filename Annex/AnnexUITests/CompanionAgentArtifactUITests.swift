@@ -100,7 +100,8 @@ import XCTest
         XCTAssertFalse(row.isHittable, "The artifact list must not replace the open viewer in portrait")
     }
 
-    /// A pushed agent chat inside the Dispatcher stack inherits the hosted artifacts presenter for its own target and survives rotation.
+    /// Coverage: a pushed agent chat inside the Dispatcher stack opens its own target's artifacts, and an open viewer survives rotation.
+    /// It does not tell which presenter ran: it also passes with the hosted `companionOpenArtifacts` action removed (#1610).
     func testPushedDispatcherAgentArtifactsOpenRightTargetAndSurviveRotation() {
         continueAfterFailure = false
         let app = launchApp([
