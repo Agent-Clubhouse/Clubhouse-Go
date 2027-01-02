@@ -115,7 +115,7 @@ struct CompanionAgentArtifactListView: View {
             await load(scope)
             for await change in changes {
                 switch change.action {
-                case .published, .deleted: await load(scope)
+                case .published, .deleted: await load(scope, background: true)
                 case .comments: break
                 case .data, .cleared:
                     if case .ready(let scope, let items) = state { state = .ready(scope, AnnexAgentArtifact.Summary.applying(change, to: items)) }
@@ -128,7 +128,9 @@ struct CompanionAgentArtifactListView: View {
         Button("Try again") { state = .loading; attempt = UUID() }
     }
 
-    private func load(_ scope: CompanionAgentArtifactScope) async {
+    /// The first load of each task run, including pull-to-refresh, surfaces failure as retry. A `background` reload
+    /// from the changes loop keeps a ready list for this same scope; a list shown for another scope is not kept.
+    private func load(_ scope: CompanionAgentArtifactScope, background: Bool = false) async {
         do {
             let rows = try await store.agentArtifacts(scope)
             guard !Task.isCancelled else { return }
@@ -139,7 +141,7 @@ struct CompanionAgentArtifactListView: View {
             }
         } catch {
             if !Task.isCancelled {
-                if case .ready = state { return }
+                if background, case .ready(let shown, _) = state, shown == scope { return }
                 state = .retry
             }
         }
