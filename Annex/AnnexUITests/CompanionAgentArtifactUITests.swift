@@ -134,16 +134,45 @@ import XCTest
     }
 
     /// A transient list refresh failure on a background publication must not replace a ready artifact list with retry.
+    /// Tides starts at v2; the fixture fails the reload for the v3 publication only, so the row must go
+    /// straight from v2 to v4 with no retry screen in between. Seeing v4 but never v3 proves the failing reload ran.
     func testArtifactListSurvivesTransientRefreshFailure() {
         let app = openActions(for: "river", ["--companion-preview-periodic-refresh", "--companion-preview-artifact-refresh-failure"])
         let row = app.buttons["artifact-row-tides"]
         waitAndTap(app.buttons["Artifacts"], until: row)
+        XCTAssertTrue(row.label.contains("v2 "), "Unexpected initial tides row: \(row.label)")
 
-        // Wait past the first background `.published` tick (4 s), whose `.list` reload throws transiently.
-        Thread.sleep(forTimeInterval: 6)
-        XCTAssertFalse(app.staticTexts["Couldn’t load artifacts"].exists, "A transient refresh error must not replace a ready list with retry")
-        XCTAssertTrue(row.exists && row.isHittable, "The ready artifact list must remain usable after a failed background refresh")
+        let retry = app.staticTexts["Couldn’t load artifacts"]
+        let deadline = Date().addingTimeInterval(25)
+        var reachedV4 = false
+        while Date() < deadline {
+            XCTAssertFalse(retry.exists, "A transient background refresh error must not replace a ready list with retry")
+            let label = row.exists ? row.label : ""
+            XCTAssertFalse(label.contains("v3 "), "The v3 reload must fail in the fixture; a v3 row means the failure never ran")
+            if label.contains("v4 ") { reachedV4 = true; break }
+            Thread.sleep(forTimeInterval: 0.25)
+        }
+        XCTAssertTrue(reachedV4, "The next publication after the failed reload must refresh the list (last: \(row.label))")
+        XCTAssertFalse(retry.exists)
+        XCTAssertTrue(row.isHittable, "The ready artifact list must remain usable after a failed background refresh")
         waitAndTap(row, until: app.buttons["artifact-versions"])
+    }
+
+    /// Pull-to-refresh is a user-requested reload: its failure must still surface retry, then Try again recovers.
+    func testArtifactListPullToRefreshFailureShowsRetry() {
+        let app = openActions(for: "river", ["--companion-preview-artifact-refresh-failure"])
+        let row = app.buttons["artifact-row-tides"]
+        waitAndTap(app.buttons["Artifacts"], until: row)
+        let retry = app.staticTexts["Couldn’t load artifacts"]
+        XCTAssertFalse(retry.exists)
+
+        let start = row.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5))
+        start.press(forDuration: 0.05, thenDragTo: start.withOffset(CGVector(dx: 0, dy: 400)), withVelocity: .slow, thenHoldForDuration: 0.3)
+        XCTAssertTrue(retry.waitForExistence(timeout: 8), "A failed pull-to-refresh must show retry")
+
+        app.buttons["Try again"].tap()
+        XCTAssertTrue(row.waitForExistence(timeout: 8), "Try again must reload the list once the failure clears")
+        XCTAssertFalse(retry.exists)
     }
 
     func testMultiFileWorksheetPublicationVersionsFullscreenAndRotation() async throws {
