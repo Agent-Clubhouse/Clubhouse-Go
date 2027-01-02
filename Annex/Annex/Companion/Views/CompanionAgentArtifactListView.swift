@@ -128,8 +128,10 @@ struct CompanionAgentArtifactListView: View {
         Button("Try again") { state = .loading; attempt = UUID() }
     }
 
-    /// The first load of each task run, including pull-to-refresh, surfaces failure as retry. A `background` reload
-    /// from the changes loop keeps a ready list for this same scope; a list shown for another scope is not kept.
+    /// The first load of each task run, including pull-to-refresh, surfaces failure as retry (or unavailable if
+    /// the artifact scope is gone). A `background` reload from the changes loop keeps a ready list only while
+    /// `scope` is still the target's live scope; a disconnected (`nil`) scope shows unavailable, and a newer live
+    /// scope clears the stale list and reloads on the new scope.
     private func load(_ scope: CompanionAgentArtifactScope, background: Bool = false) async {
         do {
             let rows = try await store.agentArtifacts(scope)
@@ -140,8 +142,15 @@ struct CompanionAgentArtifactListView: View {
                 state = .ready(scope, rows)
             }
         } catch {
-            if !Task.isCancelled {
-                if background, case .ready(let shown, _) = state, shown == scope { return }
+            guard !Task.isCancelled else { return }
+            let liveScope = store.agentArtifactScope(for: target)
+            if background, case .ready(let shown, _) = state, shown == scope, liveScope == scope { return }
+            if liveScope == nil {
+                state = .unavailable
+            } else if background, liveScope != scope {
+                state = .loading
+                attempt = UUID()
+            } else {
                 state = .retry
             }
         }
