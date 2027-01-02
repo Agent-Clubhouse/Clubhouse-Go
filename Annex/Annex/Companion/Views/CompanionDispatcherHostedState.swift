@@ -171,6 +171,8 @@ struct CompanionDispatcherHostedView: View {
     var preferences: CompanionPreferences
     var state: CompanionDispatcherHostedState
     @State private var artifactsTarget: CompanionTarget?
+    /// Keeps the artifacts action equal across hosted re-evaluations; the handler only writes this view's State.
+    @State private var artifactsActionID = UUID()
 
     var body: some View {
         let _ = state.debugProbeIdentity
@@ -203,7 +205,7 @@ struct CompanionDispatcherHostedView: View {
                     }
                 }
         }
-        .environment(\.companionOpenArtifacts, CompanionOpenArtifactsAction { artifactsTarget = $0 })
+        .environment(\.companionOpenArtifacts, CompanionOpenArtifactsAction(identity: artifactsActionID) { artifactsTarget = $0 })
         .sheet(item: $artifactsTarget) { target in
             NavigationStack {
                 CompanionAgentArtifactListView(store: store, target: target, close: { artifactsTarget = nil })

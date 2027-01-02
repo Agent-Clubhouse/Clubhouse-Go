@@ -2,9 +2,21 @@ import SwiftUI
 import ClubhouseTransport
 
 /// Presents the artifacts sheet outside an enclosing NavigationStack whose root contains a GeometryReader.
-struct CompanionOpenArtifactsAction {
-    let open: @MainActor (CompanionTarget) -> Void
-    @MainActor func callAsFunction(_ target: CompanionTarget) { open(target) }
+/// Bridged instances carry a stable identity so hosted rebuilds do not defeat `CompanionConversationView`'s `.equatable()`.
+struct CompanionOpenArtifactsAction: Equatable {
+    private let handler: @MainActor (CompanionTarget) -> Void
+    private let identity: CompanionActionIdentity
+
+    init(identity: UUID? = nil, _ handler: @escaping @MainActor (CompanionTarget) -> Void) {
+        self.handler = handler
+        self.identity = identity.map(CompanionActionIdentity.bridged) ?? .instance(UUID())
+    }
+
+    @MainActor func callAsFunction(_ target: CompanionTarget) { handler(target) }
+
+    static func == (lhs: Self, rhs: Self) -> Bool {
+        lhs.identity == rhs.identity
+    }
 }
 
 private struct CompanionOpenArtifactsActionKey: EnvironmentKey {
