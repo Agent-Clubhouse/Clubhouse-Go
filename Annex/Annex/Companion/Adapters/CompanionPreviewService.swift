@@ -58,6 +58,8 @@ import ClubhouseTransport
         if arguments.contains("--companion-preview-artifact-comment-failure") { fixture.failingPosts = 1 }
         if arguments.contains("--companion-preview-artifact-missed-delivery") { fixture.missesNextDelivery = true }
         if arguments.contains("--companion-preview-artifact-v1-failure") { fixture.unreadableVersion = 1 }
+        if arguments.contains("--companion-preview-dispatcher-artifacts") { fixture.supportsDispatcher = true }
+        if arguments.contains("--companion-preview-artifact-refresh-failure") { fixture.failingListRefreshes = 1 }
         #endif
         return fixture
     }()
@@ -66,12 +68,13 @@ import ClubhouseTransport
 
     func agentArtifact(_ request: AnnexAgentArtifact.Request, scope: CompanionAgentArtifactScope) async throws -> AnnexAgentArtifact.Reply {
         guard artifactFixture.scope(scope.target) == scope else { throw AnnexTransportError.disconnected }
-        let (reply, change) = try artifactFixture.request(request)
+        let (reply, change) = try artifactFixture.request(request, target: scope.target)
         #if DEBUG
         // Starts once artifacts are first read, so Home's rows hold still while a test opens the conversation.
-        if !periodicRefreshStarted, ProcessInfo.processInfo.arguments.contains("--companion-preview-periodic-refresh") {
-            periodicRefreshStarted = true
-            Task { [weak self] in await self?.periodicRefresh() }
+        if !artifactFixture.periodicRefreshStarted,
+           ProcessInfo.processInfo.arguments.contains("--companion-preview-periodic-refresh") {
+            artifactFixture.periodicRefreshStarted = true
+            Task { [weak self] in await self?.periodicRefresh(for: scope.target) }
         }
         #endif
         if let change { continuation?.yield(.agentArtifact(hostID: scope.target.hostID, change)) }
@@ -88,9 +91,9 @@ import ClubhouseTransport
         return reply
     }
 
-    func previewArtifactChange(_ id: String, action: AnnexAgentArtifact.Change.Action) {
-        guard let change = try? artifactFixture.change(id, action: action) else { return }
-        continuation?.yield(.agentArtifact(hostID: Self.target.hostID, change))
+    func previewArtifactChange(_ id: String, action: AnnexAgentArtifact.Change.Action, target: CompanionTarget = CompanionPreviewService.target) {
+        guard let change = try? artifactFixture.change(id, action: action, target: target) else { return }
+        continuation?.yield(.agentArtifact(hostID: target.hostID, change))
     }
     #endif
 
@@ -510,25 +513,27 @@ import ClubhouseTransport
     }
     #endif
     #if DEBUG
-    /// `--companion-preview-periodic-refresh`: what a live desktop sends while River works. Its catalog status flips
-    /// every 2 s (the live service's status patches and 30 s safety refresh), and every 6 s River publishes a new
-    /// version of "tides" and saves worksheet data.
-    private var periodicRefreshStarted = false
-    private func periodicRefresh() async {
+    /// `--companion-preview-periodic-refresh`: simulates live desktop status updates every 2 s and periodic
+    /// publication / worksheet changes for the open artifact scope.
+    private func periodicRefresh(for target: CompanionTarget) async {
         var tick = 0
         while !Task.isCancelled {
             try? await AnnexClock.live.sleep(.seconds(2))
             tick += 1
-            if let host = sentHosts.firstIndex(where: { $0.id == Self.target.hostID }),
-               let project = sentHosts[host].projects.firstIndex(where: { $0.id == Self.target.projectID }),
-               let agent = sentHosts[host].projects[project].agents.firstIndex(where: { $0.id == Self.target }) {
-                sentHosts[host].projects[project].agents[agent].status = tick % 2 == 0 ? .idle : .working
-                continuation?.yield(.hosts(sentHosts))
+            if let host = sentHosts.firstIndex(where: { $0.id == target.hostID }) {
+                let status: CompanionAgentStatus = tick % 2 == 0 ? .idle : .working
+                if target == Self.dispatcherTarget {
+                    sentHosts[host].dispatcher?.agent?.status = status
+                    continuation?.yield(.hosts(sentHosts))
+                } else if let project = sentHosts[host].projects.firstIndex(where: { $0.id == target.projectID }),
+                          let agent = sentHosts[host].projects[project].agents.firstIndex(where: { $0.id == target }) {
+                    sentHosts[host].projects[project].agents[agent].status = status
+                    continuation?.yield(.hosts(sentHosts))
+                }
             }
-            if tick % 3 == 0 {
-                previewArtifactChange("tides", action: tick % 6 == 0 ? .published : .data)
+            if tick % 2 == 0 {
+                previewArtifactChange("tides", action: tick % 4 == 0 ? .data : .published, target: target)
             }
-            print("PERIODIC_REFRESH tick=\(tick)")
         }
     }
     #endif

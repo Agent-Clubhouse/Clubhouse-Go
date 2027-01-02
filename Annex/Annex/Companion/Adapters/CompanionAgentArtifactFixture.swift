@@ -38,9 +38,17 @@ import ClubhouseTransport
     var missesNextDelivery = false
     /// The failure preview: a Tide Almanac version that can’t be read.
     var unreadableVersion: Int?
+    /// Dispatcher-chat tests: serve artifacts for the sample Dispatcher as well as River.
+    var supportsDispatcher = false
+    /// Background-refresh failure tests: how many `.list` calls fail after the first load.
+    var failingListRefreshes = 0
+    /// Periodic-refresh tests: whether the background refresh loop has already started.
+    var periodicRefreshStarted = false
+    private var hasListed = false
 
     func scope(_ target: CompanionTarget) -> CompanionAgentArtifactScope? {
-        guard target == CompanionPreviewService.target else { return nil }
+        guard target == CompanionPreviewService.target
+            || (supportsDispatcher && target == CompanionPreviewService.dispatcherTarget) else { return nil }
         return .init(target: target, transportID: registration, epoch: "preview")
     }
 
@@ -102,13 +110,12 @@ import ClubhouseTransport
     }
 
     static func manifest(id: String, version: Int, files: [String: Data], revision: Int64 = 0, generation: Int64 = 0,
-                         createdAt: Int64 = epoch) throws -> A.Manifest {
+                         createdAt: Int64 = epoch, target: CompanionTarget = CompanionPreviewService.target) throws -> A.Manifest {
         let entries: [AnnexJSON] = try files.keys.sorted().map { name in
             guard let type = A.mimeType(name), let data = files[name] else { throw AnnexTransportError.invalidEndpoint }
             return .object(["name": .string(name), "contentType": .string(type), "bytes": .integer(Int64(data.count)),
                             "digest": .string(AnnexCertificatePin.digest(data))])
         }
-        let target = CompanionPreviewService.target
         let digest = AnnexCertificatePin.digest(Data(entries.compactMap { $0["digest"]?.string }.joined().utf8))
         let json: AnnexJSON = .object([
             "artifactId": .string(id), "agentId": .string(target.agentID), "projectId": .string(target.projectID),
@@ -120,11 +127,11 @@ import ClubhouseTransport
         return try json.decode(A.Manifest.self)
     }
 
-    private func metadata(_ id: String, version: Int) throws -> [String: AnnexJSON] {
+    private func metadata(_ id: String, version: Int, target: CompanionTarget = CompanionPreviewService.target) throws -> [String: AnnexJSON] {
         let files = Self.files(id: id, version: version)
         let manifest = try Self.manifest(id: id, version: version, files: files, revision: sheets[id]?.revision ?? 0,
                                          generation: sheets[id]?.generation ?? 0,
-                                         createdAt: published[id]?[version] ?? Self.epoch)
+                                         createdAt: published[id]?[version] ?? Self.epoch, target: target)
         guard case .object(var fields) = try JSONDecoder().decode(AnnexJSON.self, from: JSONEncoder().encode(manifest))
         else { throw AnnexTransportError.malformedResponse }
         fields.removeValue(forKey: "entries")
@@ -134,7 +141,7 @@ import ClubhouseTransport
         return fields
     }
 
-    mutating func change(_ id: String, action: A.Change.Action) throws -> A.Change {
+    mutating func change(_ id: String, action: A.Change.Action, target: CompanionTarget = CompanionPreviewService.target) throws -> A.Change {
         guard var version = editions[id] else { throw AnnexTransportError.invalidEndpoint }
         if action == .published { version += 1; editions[id] = version }
         if action != .deleted, action != .comments {
@@ -150,18 +157,23 @@ import ClubhouseTransport
             sheets[id, default: Sheet()].generation += 1
             threads[id] = nil
         }
-        var fields = try metadata(id, version: version)
+        var fields = try metadata(id, version: version, target: target)
         fields["action"] = .string(action.rawValue)
         guard let change = A.Change.decode(.object(fields)) else { throw AnnexTransportError.malformedResponse }
         return change
     }
 
-    mutating func request(_ request: A.Request) throws -> (A.Reply, A.Change?) {
+    mutating func request(_ request: A.Request, target: CompanionTarget = CompanionPreviewService.target) throws -> (A.Reply, A.Change?) {
         switch request {
         case .list(let agent, let project):
+            if hasListed, failingListRefreshes > 0 {
+                failingListRefreshes -= 1
+                throw AnnexTransportError.disconnected
+            }
+            hasListed = true
             let rows: [AnnexJSON] = try ["tides","orbit"].compactMap { id in
                 guard let version = editions[id] else { return nil }
-                var fields = try metadata(id, version: version)
+                var fields = try metadata(id, version: version, target: target)
                 fields["latest"] = .object(fields)
                 fields["updatedAt"] = edited[id].map { .integer($0) }
                 return .object(fields)
@@ -172,11 +184,11 @@ import ClubhouseTransport
             guard version > 0, version <= (editions[id] ?? 0), id != "tides" || version != unreadableVersion else { throw AnnexTransportError.invalidEndpoint }
             let manifest = try Self.manifest(id: id, version: version, files: Self.files(id: id, version: version),
                                              revision: sheets[id]?.revision ?? 0, generation: sheets[id]?.generation ?? 0,
-                                             createdAt: published[id]?[version] ?? Self.epoch)
+                                             createdAt: published[id]?[version] ?? Self.epoch, target: target)
             return (.manifest(manifest), nil)
         case .asset(let id, let version, let digest, let entry, let etag):
             let files = Self.files(id: id, version: version)
-            let manifest = try Self.manifest(id: id, version: version, files: files)
+            let manifest = try Self.manifest(id: id, version: version, files: files, target: target)
             guard version > 0, version <= (editions[id] ?? 0), manifest.digest == digest,
                   manifest.entries.contains(entry), let bytes = files[entry.name] else { throw AnnexTransportError.malformedResponse }
             let validator = "\"\(entry.digest)\""
@@ -185,7 +197,7 @@ import ClubhouseTransport
             guard editions[id] != nil else { throw AnnexTransportError.invalidEndpoint }
             let old = sheets[id]?.revision ?? 0
             let reply = try sheets[id, default: Sheet()].perform(operation)
-            return (.data(reply), old == sheets[id]?.revision ? nil : try change(id, action: .data))
+            return (.data(reply), old == sheets[id]?.revision ? nil : try change(id, action: .data, target: target))
         case .mentionTargets, .comments, .createComment, .reply:
             // The sample computer answers these through `comments(_:)`.
             throw AnnexTransportError.unsupportedCapability("agentArtifactComments")

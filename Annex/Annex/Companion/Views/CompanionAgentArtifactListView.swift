@@ -109,7 +109,10 @@ struct CompanionAgentArtifactListView: View {
                 state = .ready(scope, rows)
             }
         } catch {
-            if !Task.isCancelled { state = .retry }
+            if !Task.isCancelled {
+                if case .ready = state { return }
+                state = .retry
+            }
         }
     }
 

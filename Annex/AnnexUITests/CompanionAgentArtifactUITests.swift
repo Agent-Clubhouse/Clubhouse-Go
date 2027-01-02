@@ -96,6 +96,19 @@ import XCTest
         assertViewerSurvivesRefreshes(app)
     }
 
+    /// A transient list refresh failure on a background publication must not replace a ready artifact list with retry.
+    func testArtifactListSurvivesTransientRefreshFailure() {
+        let app = openActions(for: "river", ["--companion-preview-periodic-refresh", "--companion-preview-artifact-refresh-failure"])
+        let row = app.buttons["artifact-row-tides"]
+        waitAndTap(app.buttons["Artifacts"], until: row)
+
+        // Wait past the first background `.published` tick (4 s), whose `.list` reload throws transiently.
+        Thread.sleep(forTimeInterval: 6)
+        XCTAssertFalse(app.staticTexts["Couldn’t load artifacts"].exists, "A transient refresh error must not replace a ready list with retry")
+        XCTAssertTrue(row.exists && row.isHittable, "The ready artifact list must remain usable after a failed background refresh")
+        waitAndTap(row, until: app.buttons["artifact-versions"])
+    }
+
     func testMultiFileWorksheetPublicationVersionsFullscreenAndRotation() async throws {
         let app = open("tides")
         let save = app.buttons["Save time"]
