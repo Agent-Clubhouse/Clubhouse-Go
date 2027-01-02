@@ -243,3 +243,317 @@ import Testing
         await #expect(throws: AnnexTransportError.disconnected) { try await h.store.agentArtifacts(scope) }
     }
 }
+
+/// "Would like to show you something" (#1606): the capability, snapshot and event, the bar's state, and where it opens.
+@MainActor struct CompanionArtifactPresentationTests {
+    typealias A = AnnexAgentArtifact
+    static let dismissCommand = "agent.artifactPresentation.dismiss"
+
+    static func artifactCapability(presentation: Bool) throws -> AnnexJSON {
+        let root = "/api/v1/mobile/agent-artifacts"
+        var block: [String: AnnexJSON] = ["version": .integer(1), "enabled": .bool(true), "listPath": .string(root),
+            "manifestPath": .string(root+"/{artifactId}/versions/{version}/manifest"),
+            "assetPath": .string(root+"/{artifactId}/versions/{version}/files/{path}"), "dataPath": .string(root+"/{artifactId}/data"),
+            "wsEvent": .string("agent-artifact:changed"), "caps": try JSONDecoder().decode(AnnexJSON.self, from: JSONEncoder().encode(A.caps))]
+        if presentation {
+            block["presentation"] = .object(["version": .integer(1), "snapshotField": .string("artifactPresentations"),
+                                             "event": .string("agent-artifact:presented")])
+        }
+        return .object(block)
+    }
+
+    static func entry(_ id: String, agent: String = "agent", project: String = "project", artifact: String = "tides",
+                      owner: String = "agent", ownerProject: String = "project", version: Int? = 1, at: Int64 = 1_000) -> [String: AnnexJSON] {
+        ["agentId": .string(agent), "projectId": .string(project), "presentationId": .string(id), "artifactId": .string(artifact),
+         "ownerAgentId": .string(owner), "ownerProjectId": .string(ownerProject), "version": version.map { .integer(Int64($0)) } ?? .null,
+         "title": .string("Tide Almanac"), "presentedAt": .integer(at)]
+    }
+
+    static func event(_ action: String, _ fields: [String: AnnexJSON]) -> AnnexTransportEvent {
+        var payload = fields
+        payload["action"] = .string(action)
+        return .message(.init(type: "agent-artifact:presented", payload: .object(payload)))
+    }
+
+    static func start(presentation: Bool = true, commands: Bool = true,
+                      configure: (ScriptedAnnexTransport) async -> Void = { _ in }) async throws -> LiveServiceHarness {
+        let capability = try artifactCapability(presentation: presentation)
+        return try await LiveServiceHarness.start(configure: {
+            await $0.setCapability("agentArtifacts", capability)
+            if commands { await $0.addCommands([Self.dismissCommand]) }
+            await configure($0)
+        })
+    }
+
+    func shown(_ h: LiveServiceHarness) -> String? { h.store.artifactPresentation(for: h.target)?.id }
+
+    @Test func aPresentationShowsItsBarAndANewOneReplacesIt() async throws {
+        let h = try await Self.start()
+        defer { h.stop() }
+        #expect(shown(h) == nil)
+        await h.transport.emit(Self.event("presented", Self.entry("p1")))
+        try await h.waitUntil { shown(h) == "p1" }
+        let presentation = try #require(h.store.artifactPresentation(for: h.target))
+        #expect(presentation.presenter == h.target && presentation.owner == h.target && presentation.entry.version == 1)
+        #expect(h.store.artifactPresentationPrompt(presentation) == "Agent would like to show you something")
+        #expect(presentation.title == "Tide Almanac")
+        // Another agent's presentation never shows in this chat.
+        await h.transport.emit(Self.event("presented", Self.entry("other", agent: "someone-else")))
+        await h.transport.emit(Self.event("presented", Self.entry("p2", artifact: "orbit", version: nil, at: 2_000)))
+        try await h.waitUntil { shown(h) == "p2" }
+        #expect(h.host?.artifactPresentations.map(\.id) == ["other", "p2"], "One per agent: the new one replaced p1")
+        #expect(h.store.artifactPresentation(for: h.target)?.entry.version == nil)
+        // A malformed event changes nothing.
+        await h.transport.emit(Self.event("presented", Self.entry("p3", artifact: "../x")))
+        await h.transport.emit(Self.event("opened", Self.entry("p4")))
+        await h.transport.emit(Self.event("closed", ["agentId": .string("agent"), "projectId": .string("project"), "presentationId": .string("p1")]))
+        try await Task.sleep(for: .milliseconds(50))
+        #expect(shown(h) == "p2", "Closing the replaced presentation leaves the new one")
+    }
+
+    @Test func closedAndDismissedOnTheDesktopClearTheBar() async throws {
+        let h = try await Self.start()
+        defer { h.stop() }
+        for action in ["closed", "dismissed"] {
+            await h.transport.emit(Self.event("presented", Self.entry("p-\(action)")))
+            try await h.waitUntil { shown(h) == "p-\(action)" }
+            await h.transport.emit(Self.event(action, ["agentId": .string("agent"), "projectId": .string("project"),
+                                                       "presentationId": .string("p-\(action)")]))
+            try await h.waitUntil { shown(h) == nil }
+            #expect(h.host?.artifactPresentations.isEmpty == true)
+        }
+        #expect(await h.transport.executed.isEmpty, "The desktop's own clear sends nothing back")
+    }
+
+    @Test func dismissingClearsAtOnceSendsTheCommandAndAnOlderSnapshotCantBringItBack() async throws {
+        let h = try await Self.start()
+        defer { h.stop() }
+        await h.transport.emit(h.snapshotEvent(["artifactPresentations": .array([.object(Self.entry("p1"))])]))
+        try await h.waitUntil { shown(h) == "p1" }
+        let presentation = try #require(h.store.artifactPresentation(for: h.target))
+        await h.transport.enqueue(.heldCompleted(.null))
+        let dismissal = Task { await h.store.dismissArtifactPresentation(presentation) }
+        try await h.waitUntil { shown(h) == nil }
+        try await h.waitUntil { await h.transport.executed.count == 1 }
+        #expect(shown(h) == nil, "Cleared before the desktop answers")
+        let command = try #require(await h.transport.executed.last)
+        #expect(command.kind == .dismissArtifactPresentation(agentID: "agent", presentationID: "p1"))
+        #expect(command.type == Self.dismissCommand)
+        await h.transport.releaseCommand()
+        await dismissal.value
+        // A snapshot read before the desktop cleared it, and a replayed presentation, stay cleared.
+        await h.transport.emit(h.snapshotEvent(["artifactPresentations": .array([.object(Self.entry("p1"))]),
+                                                "projects": .array([.object(["id": .string("project"), "name": .string("Marker")])])]))
+        try await h.waitUntil { h.host?.projects.first?.name == "Marker" }
+        #expect(shown(h) == nil && h.host?.artifactPresentations.isEmpty == true)
+        await h.transport.emit(Self.event("presented", Self.entry("p1")))
+        await h.transport.emit(Self.event("presented", Self.entry("q1", agent: "someone-else")))
+        try await h.waitUntil { h.host?.artifactPresentations.map(\.id) == ["q1"] }
+        #expect(shown(h) == nil)
+        // A new presentation still shows.
+        await h.transport.emit(Self.event("presented", Self.entry("p2")))
+        try await h.waitUntil { shown(h) == "p2" }
+    }
+
+    @Test func aDesktopWithoutTheCommandOnlyClearsItHere() async throws {
+        let h = try await Self.start(commands: false)
+        defer { h.stop() }
+        await h.transport.emit(Self.event("presented", Self.entry("p1")))
+        try await h.waitUntil { shown(h) == "p1" }
+        await h.store.dismissArtifactPresentation(try #require(h.store.artifactPresentation(for: h.target)))
+        #expect(shown(h) == nil)
+        #expect(await h.transport.executed.isEmpty)
+    }
+
+    @Test func theSnapshotRestoresItAfterAReconnect() async throws {
+        let h = try await Self.start()
+        defer { h.stop() }
+        let snapshot = h.snapshotEvent(["artifactPresentations": .array([.object(Self.entry("p1")), .string("junk"),
+                                                                         .object(Self.entry("bad", artifact: ""))])])
+        await h.transport.emit(snapshot)
+        try await h.waitUntil { shown(h) == "p1" }
+        #expect(h.host?.artifactPresentations.map(\.id) == ["p1"], "A bad entry costs only itself")
+        await h.transport.emit(.connection(.disconnected))
+        try await h.waitUntil { h.host?.connection.canOperate == false }
+        #expect(shown(h) == nil, "Nothing opens while disconnected")
+        await h.transport.emit(.connection(.connected))
+        await h.transport.emit(snapshot)
+        try await h.waitUntil { h.host?.connection == .connected && shown(h) == "p1" }
+        // A whole snapshot without it clears it.
+        await h.transport.emit(h.snapshotEvent(["artifactPresentations": .array([])]))
+        try await h.waitUntil { shown(h) == nil }
+    }
+
+    @Test func withoutTheCapabilityNothingShows() async throws {
+        let h = try await Self.start(presentation: false)
+        defer { h.stop() }
+        await h.transport.emit(Self.event("presented", Self.entry("p2", agent: "someone-else")))
+        await h.transport.emit(h.snapshotEvent(["artifactPresentations": .array([.object(Self.entry("p1"))]),
+                                                "projects": .array([.object(["id": .string("project"), "name": .string("Marker")])])]))
+        try await h.waitUntil { h.host?.projects.first?.name == "Marker" }
+        await h.transport.emit(Self.event("presented", Self.entry("p3", agent: "someone-else")))
+        try await h.waitUntil { h.host?.artifactPresentations.map(\.id) == ["p1", "p3"] }
+        #expect(h.host?.artifactPresentationsSupported == false)
+        #expect(shown(h) == nil, "What the desktop sends is kept but never offered")
+        #expect(h.store.agentArtifactScope(for: h.target) != nil, "The artifacts themselves are unaffected")
+    }
+
+    @Test func theDispatcherShowingAnotherAgentsArtifactOpensInTheOwnersScope() async throws {
+        var fixture = CompanionAgentArtifactFixture()
+        guard case .list(let rows) = try fixture.request(.list(agentID: nil, projectID: nil)).0 else { throw AnnexTransportError.malformedResponse }
+        // The fixture's artifacts belong to River. A listing for any other agent is refused as malformed.
+        let listing = try JSONEncoder().encode(["version": AnnexJSON.integer(1),
+                                                "artifacts": try JSONDecoder().decode(AnnexJSON.self, from: JSONEncoder().encode(rows))])
+        let owner = CompanionPreviewService.target
+        let h = try await Self.start {
+            await $0.setFeature("dispatcher", .object(["version": .integer(1), "enabled": .bool(true),
+                "projectId": .string("__dispatcher__"), "snapshotField": .string("dispatcher"), "event": .string("dispatcher:changed")]))
+            await $0.onArtifact { _ in .init(status: 200, data: listing) }
+        }
+        defer { h.stop() }
+        let dispatcher: AnnexJSON = .object(["enabled": .bool(true), "projectId": .string("__dispatcher__"), "agent": .object([
+            "id": .string("dispatcher"), "name": .string("Robin"), "kind": .string("durable"),
+            "projectId": .string("__dispatcher__"), "status": .string("idle"), "isDispatcher": .bool(true)])])
+        let entry = Self.entry("d1", agent: "dispatcher", project: "__dispatcher__", owner: owner.agentID, ownerProject: owner.projectID, version: 1)
+        await h.transport.emit(h.snapshotEvent(["dispatcher": dispatcher, "artifactPresentations": .array([.object(entry)])]))
+        try await h.waitUntil { h.host?.dispatcherAgent != nil }
+        let target = try #require(h.host?.dispatcherAgent?.id)
+        try await h.waitUntil { h.store.artifactPresentation(for: target) != nil }
+        let presentation = try #require(h.store.artifactPresentation(for: target))
+        #expect(h.store.artifactPresentation(for: h.target) == nil, "Only the Dispatcher's chat offers it")
+        #expect(h.store.artifactPresentationPrompt(presentation) == "Robin would like to show you something")
+        #expect(presentation.owner == CompanionTarget(hostID: h.target.hostID, projectID: owner.projectID, agentID: owner.agentID))
+
+        let opened = try await h.store.presentedArtifact(presentation)
+        #expect(opened.scope.target == presentation.owner)
+        #expect(opened.initial.artifactId == "tides" && opened.version == 1 && opened.items.map(\.id) == ["tides", "orbit"])
+        guard case .list(let agent, let project)? = await h.transport.artifactRequests.last else { throw AnnexTransportError.malformedResponse }
+        #expect(agent == owner.agentID && project == owner.projectID)
+        // The presenter's own scope would refuse River's rows.
+        let presenterScope = try #require(h.store.agentArtifactScope(for: target))
+        await #expect(throws: AnnexTransportError.self) { try await h.store.agentArtifacts(presenterScope) }
+    }
+
+    @Test func aVersionTheArtifactNoLongerListsOpensTheLatestAndAMissingArtifactFails() async throws {
+        var fixture = CompanionAgentArtifactFixture()
+        guard case .list(let rows) = try fixture.request(.list(agentID: nil, projectID: nil)).0 else { throw AnnexTransportError.malformedResponse }
+        let listing = try JSONEncoder().encode(["version": AnnexJSON.integer(1),
+                                                "artifacts": try JSONDecoder().decode(AnnexJSON.self, from: JSONEncoder().encode(rows))])
+        let owner = CompanionPreviewService.target
+        let h = try await Self.start { await $0.onArtifact { _ in .init(status: 200, data: listing) } }
+        defer { h.stop() }
+        await h.transport.emit(Self.event("presented", Self.entry("p1", owner: owner.agentID, ownerProject: owner.projectID, version: 9)))
+        try await h.waitUntil { shown(h) == "p1" }
+        let opened = try await h.store.presentedArtifact(try #require(h.store.artifactPresentation(for: h.target)))
+        #expect(opened.version == nil && opened.initial.id == "tides")
+        await h.transport.emit(Self.event("presented", Self.entry("p2", artifact: "gone", owner: owner.agentID, ownerProject: owner.projectID)))
+        try await h.waitUntil { shown(h) == "p2" }
+        let missing = try #require(h.store.artifactPresentation(for: h.target))
+        await #expect(throws: CompanionServiceError.self) { try await h.store.presentedArtifact(missing) }
+    }
+
+    @Test func twoDismissesOfOnePresentationSendOneCommand() async throws {
+        let h = try await Self.start()
+        defer { h.stop() }
+        await h.transport.emit(Self.event("presented", Self.entry("p1")))
+        try await h.waitUntil { shown(h) == "p1" }
+        let presentation = try #require(h.store.artifactPresentation(for: h.target))
+        // Open and Dismiss at once, as two quick taps would.
+        async let open: Void = h.store.dismissArtifactPresentation(presentation)
+        async let dismiss: Void = h.store.dismissArtifactPresentation(presentation)
+        _ = await (open, dismiss)
+        #expect(shown(h) == nil)
+        #expect(await h.transport.executed.count == 1)
+        // The service records it before any wait too, whoever calls it.
+        try await h.service.dismissArtifactPresentation(presentation, clientCommandID: UUID().uuidString)
+        try await h.service.dismissArtifactPresentation(presentation, clientCommandID: UUID().uuidString)
+        #expect(await h.transport.executed.count == 1)
+        #expect(await h.transport.executed.first?.kind == .dismissArtifactPresentation(agentID: "agent", presentationID: "p1"))
+    }
+
+    @Test func aPresentationTheDesktopClosedOrDismissedNeverComesBack() async throws {
+        let h = try await Self.start()
+        defer { h.stop() }
+        func cleared(_ id: String, _ action: String) -> AnnexTransportEvent {
+            Self.event(action, ["agentId": .string("agent"), "projectId": .string("project"), "presentationId": .string(id)])
+        }
+        var marker = 0
+        /// A stale snapshot and a replayed `presented`, then proof both were applied: an event for another agent.
+        func replayStale(_ id: String) async throws {
+            marker += 1
+            await h.transport.emit(h.snapshotEvent(["artifactPresentations": .array([.object(Self.entry(id))])]))
+            await h.transport.emit(Self.event("presented", Self.entry(id)))
+            await h.transport.emit(Self.event("presented", Self.entry("marker-\(marker)", agent: "someone-else")))
+            try await h.waitUntil { h.host?.artifactPresentations.contains { $0.id == "marker-\(marker)" } == true }
+        }
+        for action in ["dismissed", "closed"] {
+            let id = "p-\(action)"
+            await h.transport.emit(Self.event("presented", Self.entry(id)))
+            try await h.waitUntil { shown(h) == id }
+            await h.transport.emit(cleared(id, action))
+            try await h.waitUntil { shown(h) == nil }
+            try await replayStale(id)
+            #expect(shown(h) == nil, "\(action)")
+        }
+        // Closed before this phone ever saw it presented.
+        await h.transport.emit(cleared("early", "closed"))
+        try await replayStale("early")
+        #expect(shown(h) == nil)
+        #expect(await h.transport.executed.isEmpty)
+    }
+
+    @Test func aRestartedDesktopMayReuseAnID() async throws {
+        let h = try await Self.start()
+        defer { h.stop() }
+        await h.transport.emit(Self.event("presented", Self.entry("p1")))
+        try await h.waitUntil { shown(h) == "p1" }
+        await h.store.dismissArtifactPresentation(try #require(h.store.artifactPresentation(for: h.target)))
+        #expect(shown(h) == nil)
+        // The desktop restarts: its snapshot reuses "p1" for a new presentation.
+        await h.transport.setEpoch("epoch-2")
+        await h.transport.emit(.resyncRequired(.serverRestart))
+        try await h.waitUntil { h.host?.controlEpoch == "epoch-2" && h.host?.connection == .connected }
+        await h.transport.emit(h.snapshotEvent(["artifactPresentations": .array([.object(Self.entry("p1"))])]))
+        try await h.waitUntil { shown(h) == "p1" }
+    }
+
+    @Test func aSnapshotFromANewEpochRetiresTheClearedIDs() async throws {
+        let h = try await Self.start()
+        defer { h.stop() }
+        func snapshot(epoch: String) -> AnnexTransportEvent {
+            guard case .message(let envelope) = h.snapshotEvent(["artifactPresentations": .array([.object(Self.entry("p1"))])])
+            else { return .resyncRequired(.reconnected) }
+            return .message(.init(type: envelope.type, payload: envelope.payload, epoch: epoch))
+        }
+        await h.transport.emit(snapshot(epoch: "epoch"))
+        try await h.waitUntil { shown(h) == "p1" }
+        await h.store.dismissArtifactPresentation(try #require(h.store.artifactPresentation(for: h.target)))
+        await h.transport.emit(snapshot(epoch: "epoch"))
+        await h.transport.emit(Self.event("presented", Self.entry("marker", agent: "someone-else")))
+        try await h.waitUntil { h.host?.artifactPresentations.contains { $0.id == "marker" } == true }
+        #expect(shown(h) == nil, "Same epoch: still cleared")
+        await h.transport.setEpoch("epoch-2")
+        await h.transport.emit(snapshot(epoch: "epoch-2"))
+        try await h.waitUntil { shown(h) == "p1" }
+    }
+
+    @Test func theNameIsSanitised() {
+        #expect(CompanionArtifactPresentation.prompt(name: "River") == "River would like to show you something")
+        #expect(CompanionArtifactPresentation.prompt(name: "  Ri\nver\u{0007} ") == "Ri ver would like to show you something")
+        #expect(CompanionArtifactPresentation.prompt(name: "") == "An agent would like to show you something")
+        #expect(CompanionArtifactPresentation.prompt(name: nil) == "An agent would like to show you something")
+        #expect(CompanionArtifactPresentation.prompt(name: UUID().uuidString) == "An agent would like to show you something")
+        let untitled = CompanionArtifactPresentation(hostID: "h", entry: .init(agentId: "a", projectId: "p", presentationId: "x", artifactId: "t",
+            ownerAgentId: "a", ownerProjectId: "p", version: nil, title: "  ", presentedAt: 0))
+        #expect(untitled.title == "Untitled Artifact")
+        let long = CompanionArtifactPresentation(hostID: "h", entry: .init(agentId: "a", projectId: "p", presentationId: "x", artifactId: "t",
+            ownerAgentId: "a", ownerProjectId: "p", version: nil, title: "Tide\nAlmanac\r\u{0000}v2\u{2028}", presentedAt: 0))
+        #expect(long.title == "Tide Almanac  v2")
+    }
+
+    @Test func thePreviewFixtureHasRiverPresentingTidesV1() async throws {
+        let presentation = CompanionAgentArtifactFixture.presentation()
+        #expect(presentation.presenter == CompanionPreviewService.target && presentation.owner == CompanionPreviewService.target)
+        #expect(presentation.entry.artifactId == "tides" && presentation.entry.version == 1)
+    }
+}

@@ -428,4 +428,149 @@ import Testing
         let fresh = [summary("a", created: 30), summary("c", created: 10, updated: 15)]
         #expect(A.Summary.refreshing(edited, with: fresh).map(\.id) == ["a", "c"])
     }
+
+    // MARK: Presentations (#1606)
+
+    private static let presentationBlock: AnnexJSON = .object([
+        "version": .integer(1), "snapshotField": .string("artifactPresentations"), "event": .string("agent-artifact:presented")
+    ])
+
+    private func decodedCapabilities(_ change: (inout [String: AnnexJSON]) -> Void = { _ in }) throws -> AnnexCapabilities {
+        try JSONDecoder().decode(AnnexCapabilities.self, from: capabilities(change).data)
+    }
+
+    private func withPresentation(_ block: AnnexJSON?) -> (inout [String: AnnexJSON]) -> Void {
+        { doc in
+            guard case .object(var feature) = doc["agentArtifacts"] else { return }
+            feature["presentation"] = block
+            doc["agentArtifacts"] = .object(feature)
+        }
+    }
+
+    @Test func presentationCapabilityIsExactAndNeverCostsTheArtifacts() throws {
+        let present = try decodedCapabilities(withPresentation(Self.presentationBlock))
+        #expect(present.supportsAgentArtifacts && present.supportsArtifactPresentations)
+        #expect(present.agentArtifacts?.presentation == .init(version: 1, snapshotField: "artifactPresentations", event: "agent-artifact:presented"))
+
+        let absent = try decodedCapabilities()
+        #expect(absent.supportsAgentArtifacts && !absent.supportsArtifactPresentations)
+        #expect(absent.agentArtifacts?.presentation == nil)
+
+        // Any other block turns presentations off and leaves the artifacts, and the whole document, readable.
+        let extra: [String: AnnexJSON] = ["version": .integer(1), "snapshotField": .string("artifactPresentations"),
+                                          "event": .string("agent-artifact:presented"), "future": .bool(true)]
+        #expect(try decodedCapabilities(withPresentation(.object(extra))).supportsArtifactPresentations, "Unknown keys are ignored")
+        let wrong: [AnnexJSON] = [
+            .string("yes"), .null, .array([]), .integer(1),
+            .object(["version": .integer(2), "snapshotField": .string("artifactPresentations"), "event": .string("agent-artifact:presented")]),
+            .object(["version": .string("1"), "snapshotField": .string("artifactPresentations"), "event": .string("agent-artifact:presented")]),
+            .object(["version": .integer(1), "snapshotField": .string("presentations"), "event": .string("agent-artifact:presented")]),
+            .object(["version": .integer(1), "snapshotField": .string("artifactPresentations"), "event": .string("agent-artifact:changed")]),
+            .object(["version": .integer(1), "snapshotField": .string("artifactPresentations")]),
+            .object(["version": .integer(1), "event": .string("agent-artifact:presented")]),
+            .object([:]),
+        ]
+        for block in wrong {
+            let caps = try decodedCapabilities(withPresentation(block))
+            #expect(caps.supportsAgentArtifacts, "\(block)")
+            #expect(!caps.supportsArtifactPresentations, "\(block)")
+        }
+        // Presentations open artifacts: without those, or without control, there are none.
+        let noArtifacts = try decodedCapabilities { doc in
+            self.withPresentation(Self.presentationBlock)(&doc)
+            if case .object(var feature) = doc["agentArtifacts"] { feature["wsEvent"] = .string("other"); doc["agentArtifacts"] = .object(feature) }
+        }
+        #expect(!noArtifacts.supportsAgentArtifacts && !noArtifacts.supportsArtifactPresentations)
+        let noControl = try decodedCapabilities { doc in
+            self.withPresentation(Self.presentationBlock)(&doc)
+            doc["controlAvailable"] = .bool(false)
+        }
+        #expect(!noControl.supportsArtifactPresentations)
+    }
+
+    static func presentationEntry(_ fields: [String: AnnexJSON] = [:]) -> AnnexJSON {
+        var entry: [String: AnnexJSON] = [
+            "agentId": .string("dispatcher"), "projectId": .string("__dispatcher__"), "presentationId": .string("p1"),
+            "artifactId": .string("tides"), "ownerAgentId": .string("river"), "ownerProjectId": .string("clubhouse"),
+            "version": .integer(2), "title": .string("Tide Almanac"), "presentedAt": .integer(1_798_261_000_000)
+        ]
+        entry.merge(fields) { _, new in new }
+        return .object(entry.filter { $0.value != .string("<absent>") })
+    }
+
+    @Test func presentationSnapshotDropsBadEntriesAndKeepsOnePerAgent() throws {
+        let good = try #require(A.Presentation.decode(Self.presentationEntry(["future": .object(["x": .integer(1)])])))
+        #expect(good == .init(agentId: "dispatcher", projectId: "__dispatcher__", presentationId: "p1", artifactId: "tides",
+                              ownerAgentId: "river", ownerProjectId: "clubhouse", version: 2, title: "Tide Almanac",
+                              presentedAt: 1_798_261_000_000))
+        #expect(A.Presentation.decode(Self.presentationEntry(["version": .null]))?.version == nil)
+        #expect(A.Presentation.decode(Self.presentationEntry(["version": .string("<absent>")]))?.version == nil)
+        #expect(A.Presentation.decode(Self.presentationEntry(["title": .string("")]))?.title == "")
+
+        let bad: [AnnexJSON] = [
+            .string("x"), .null, .array([]),
+            Self.presentationEntry(["agentId": .string("<absent>")]), Self.presentationEntry(["agentId": .string("")]),
+            Self.presentationEntry(["agentId": .integer(1)]), Self.presentationEntry(["projectId": .string("<absent>")]),
+            Self.presentationEntry(["presentationId": .string("<absent>")]), Self.presentationEntry(["presentationId": .string("a\nb")]),
+            Self.presentationEntry(["artifactId": .string("<absent>")]), Self.presentationEntry(["artifactId": .string("../x")]),
+            Self.presentationEntry(["artifactId": .string("a/b")]), Self.presentationEntry(["ownerAgentId": .string("<absent>")]),
+            Self.presentationEntry(["ownerProjectId": .string("")]), Self.presentationEntry(["title": .string("<absent>")]),
+            Self.presentationEntry(["title": .integer(3)]), Self.presentationEntry(["title": .string(String(repeating: "x", count: 1025))]),
+            Self.presentationEntry(["version": .integer(0)]), Self.presentationEntry(["version": .integer(-1)]),
+            Self.presentationEntry(["version": .string("2")]), Self.presentationEntry(["version": .number(1.5)]),
+            Self.presentationEntry(["presentedAt": .string("<absent>")]), Self.presentationEntry(["presentedAt": .integer(-1)]),
+            Self.presentationEntry(["presentedAt": .string("now")]),
+        ]
+        for item in bad { #expect(A.Presentation.decode(item) == nil, "\(item)") }
+
+        // A bad entry costs only itself; the later of two from one agent wins; other agents keep theirs.
+        let older = Self.presentationEntry(["presentationId": .string("old"), "presentedAt": .integer(1)])
+        let newer = Self.presentationEntry(["presentationId": .string("new"), "presentedAt": .integer(2)])
+        let river = Self.presentationEntry(["agentId": .string("river"), "projectId": .string("clubhouse"), "presentationId": .string("r1")])
+        let list = A.Presentation.list(.array([newer, bad[3], older, .string("junk"), river]))
+        #expect(list.map(\.presentationId) == ["new", "r1"])
+        #expect(A.Presentation.list(nil).isEmpty)
+        #expect(A.Presentation.list(.object([:])).isEmpty)
+        #expect(A.Presentation.list(.string("x")).isEmpty)
+    }
+
+    @Test func presentationEventsReplaceCloseAndDismiss() throws {
+        func payload(_ action: String, _ fields: [String: AnnexJSON] = [:]) -> AnnexJSON {
+            guard case .object(var value) = Self.presentationEntry(fields) else { return .null }
+            value["action"] = .string(action)
+            return .object(value)
+        }
+        let first = try #require(A.Presentation.decode(Self.presentationEntry()))
+        let presented = try #require(A.PresentationChange.decode(payload("presented", ["presentationId": .string("p2"), "version": .null])))
+        #expect(presented.action == .presented && presented.entry?.presentationId == "p2" && presented.entry?.version == nil)
+        // A new one from the same agent replaces the old one.
+        #expect(presented.applied(to: [first]).map(\.presentationId) == ["p2"])
+
+        let closed = try #require(A.PresentationChange.decode(.object(["action": .string("closed"), "agentId": .string("dispatcher"),
+                                                                        "projectId": .string("__dispatcher__"), "presentationId": .string("p1")])))
+        #expect(closed.entry == nil && closed.applied(to: [first]).isEmpty)
+        let dismissed = try #require(A.PresentationChange.decode(payload("dismissed")))
+        #expect(dismissed.action == .dismissed && dismissed.applied(to: [first]).isEmpty)
+        // A close for an older presentation leaves the newer one.
+        let stale = try #require(A.PresentationChange.decode(payload("closed", ["presentationId": .string("old")])))
+        #expect(stale.applied(to: [first]) == [first])
+
+        for bad in [payload("opened"), payload("presented", ["artifactId": .string("<absent>")]),
+                    payload("closed", ["presentationId": .string("<absent>")]), payload("dismissed", ["agentId": .string("")]),
+                    .object(["agentId": .string("a"), "projectId": .string("p"), "presentationId": .string("x")]), .string("presented")] {
+            #expect(A.PresentationChange.decode(bad) == nil, "\(bad)")
+        }
+    }
+
+    @Test func dismissCommandEncodesExactlyItsFields() throws {
+        let command = AnnexCommand(commandID: "c", epoch: "e", kind: .dismissArtifactPresentation(agentID: "river", presentationID: "p1"))
+        #expect(command.type == "agent.artifactPresentation.dismiss")
+        #expect(command.agentReference == "river")
+        let body = try JSONDecoder().decode(AnnexJSON.self, from: command.encoded())
+        #expect(body == .object(["version": .integer(1), "commandId": .string("c"), "epoch": .string("e"),
+                                 "type": .string("agent.artifactPresentation.dismiss"), "agentId": .string("river"), "presentationId": .string("p1")]))
+        #expect(throws: AnnexTransportError.self) {
+            try AnnexCommand(epoch: "e", kind: .dismissArtifactPresentation(agentID: "river", presentationID: "")).encoded()
+        }
+    }
 }

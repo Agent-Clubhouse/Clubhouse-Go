@@ -10,6 +10,7 @@
   "CompanionAppUpdateViewTests": 8.3,
   "CompanionApprovalLagTests": 29.4,
   "CompanionArtifactExportTests": 0.4,
+  "CompanionArtifactPresentationBarTests": 0.1,
   "CompanionAvatarRenderingTests": 0.6,
   "CompanionBackgroundDisconnectTests": 0.6,
   "CompanionBackgroundGraceTests": 1.7,

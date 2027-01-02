@@ -39,6 +39,17 @@ import ClubhouseTransport
     /// The failure preview: a Tide Almanac version that can’t be read.
     var unreadableVersion: Int?
 
+    /// River presenting Tide Almanac's first version in its sidebar (`--companion-preview-artifact-presented`), or, with
+    /// `missing`, an artifact it has since deleted (`--companion-preview-artifact-presented-missing`).
+    static func presentation(version: Int? = 1, missing: Bool = false) -> CompanionArtifactPresentation {
+        let target = CompanionPreviewService.target
+        return .init(hostID: target.hostID, entry: .init(
+            agentId: target.agentID, projectId: target.projectID,
+            presentationId: missing ? "preview-presentation-retired" : "preview-presentation-tides", artifactId: missing ? "retired" : "tides",
+            ownerAgentId: target.agentID, ownerProjectId: target.projectID, version: version,
+            title: missing ? "Retired Chart" : "Tide Almanac", presentedAt: epoch + 660_000))
+    }
+
     func scope(_ target: CompanionTarget) -> CompanionAgentArtifactScope? {
         guard target == CompanionPreviewService.target else { return nil }
         return .init(target: target, transportID: registration, epoch: "preview")

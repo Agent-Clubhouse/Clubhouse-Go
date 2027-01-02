@@ -11,6 +11,7 @@
     "Annex/Annex/Companion/Domain/CompanionAppUpdate.swift",
     "Annex/Annex/Companion/Domain/CompanionAppearanceCache.swift",
     "Annex/Annex/Companion/Domain/CompanionArchive.swift",
+    "Annex/Annex/Companion/Domain/CompanionArtifactPresentation.swift",
     "Annex/Annex/Companion/Domain/CompanionAttention.swift",
     "Annex/Annex/Companion/Domain/CompanionAutoQuota.swift",
     "Annex/Annex/Companion/Domain/CompanionBackgroundTasks.swift",

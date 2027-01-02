@@ -359,4 +359,107 @@ import XCTest
     func testCommentCardFitsLargestText() {
         checkCardFits("17-large-text", extra: ["-UIPreferredContentSizeCategoryName", "UICTContentSizeCategoryAccessibilityXXXL"], landscape: false)
     }
+
+    // MARK: "Would like to show you something" (#1606)
+
+    private let presented = ["--companion-preview-artifact-presented"]
+
+    /// River's conversation, from Home.
+    private func openRiver(_ extra: [String] = []) -> XCUIApplication {
+        continueAfterFailure = false
+        let app = launchApp(["--companion-preview", "--companion-preview-start-home", "--companion-preview-hide-banner"] + extra)
+        let row = element(app, "agent-preview-studio-river")
+        scrollUntilExists(row, in: app)
+        XCTAssertTrue(scrollTo(row, in: app))
+        waitAndTap(row, until: element(app, "companion-composer"))
+        return app
+    }
+
+    private func presentationControls(_ app: XCUIApplication) -> (bar: XCUIElement, open: XCUIElement, dismiss: XCUIElement) {
+        let bar = element(app, "companion-artifact-presentation")
+        XCTAssertTrue(bar.waitForExistence(timeout: 15))
+        return (bar, app.buttons["companion-artifact-presentation-open"], app.buttons["companion-artifact-presentation-dismiss"])
+    }
+
+    /// Every control on screen, at least 44pt, and taking a real tap.
+    private func assertReachable(_ app: XCUIApplication, _ controls: [(XCUIElement, String)], line: UInt = #line) {
+        for (control, name) in controls {
+            XCTAssertTrue(control.wait(for: \.isHittable, toEqual: true, timeout: 5), name, line: line)
+            XCTAssertTrue(app.frame.contains(control.frame), "\(name) \(control.frame) in \(app.frame)", line: line)
+            assertMinimumTarget(control, name, line: line)
+        }
+    }
+
+    func testPresentedArtifactBarOpensThatArtifactAndClears() {
+        let app = openRiver(presented)
+        let (bar, open, dismiss) = presentationControls(app)
+        XCTAssertTrue(bar.staticTexts["River would like to show you something"].exists)
+        XCTAssertTrue(bar.staticTexts["Tide Almanac"].exists)
+        assertReachable(app, [(open, "Open"), (dismiss, "Dismiss")])
+        capture("18-presented-bar")
+        waitAndTap(open, until: app.buttons["artifact-versions"])
+        // The version River presented, not the latest.
+        XCTAssertTrue(app.staticTexts["Cannon Beach"].waitForExistence(timeout: 20))
+        XCTAssertEqual(app.buttons["artifact-versions"].label, "v1")
+        XCTAssertTrue(app.buttons["artifact-title"].label.contains("Tide Almanac"), app.buttons["artifact-title"].label)
+        capture("19-presented-artifact")
+        XCTAssertFalse(app.buttons["Back to artifacts"].exists, "From the bar, Back closes the sheet")
+        let back = app.buttons["Close"]
+        waitAndTap(back, untilGone: app.buttons["artifact-versions"])
+        XCTAssertTrue(element(app, "companion-composer").wait(for: \.isHittable, toEqual: true, timeout: 10))
+        XCTAssertFalse(bar.exists, "Opening clears it")
+    }
+
+    func testPresentedArtifactBarDismissClearsIt() {
+        let app = openRiver(presented)
+        let (bar, _, dismiss) = presentationControls(app)
+        waitAndTap(dismiss, untilGone: bar)
+        XCTAssertFalse(app.buttons["artifact-versions"].exists, "Dismiss opens nothing")
+        XCTAssertTrue(element(app, "companion-composer").isHittable)
+    }
+
+    func testPresentedArtifactBarFitsLargestTextAndLandscape() {
+        let app = openRiver(presented + ["-UIPreferredContentSizeCategoryName", "UICTContentSizeCategoryAccessibilityXXXL"])
+        let (bar, open, dismiss) = presentationControls(app)
+        XCTAssertTrue(bar.staticTexts["River would like to show you something"].exists)
+        assertReachable(app, [(open, "Open"), (dismiss, "Dismiss")])
+        let prompt = element(app, "companion-artifact-presentation-prompt")
+        XCTAssertTrue(app.frame.contains(prompt.frame), "The prompt wraps instead of running off: \(prompt.frame)")
+        capture("20-presented-bar-large-text")
+        XCUIDevice.shared.orientation = .landscapeLeft
+        defer { XCUIDevice.shared.orientation = .portrait }
+        XCTAssertTrue(waitFor(app, NSPredicate { _, _ in app.frame.width > app.frame.height }, timeout: 12))
+        let scroll = element(app, "companion-grant-footer-scroll")
+        // A short landscape footer scrolls, with the composer kept in place: bring the bar's controls up if needed.
+        var swipes = 0
+        while swipes < 4, !(open.isHittable && dismiss.isHittable) { scroll.swipeDown(); swipes += 1 }
+        assertReachable(app, [(open, "Open (landscape)"), (dismiss, "Dismiss (landscape)")])
+        capture("21-presented-bar-landscape")
+        waitAndTap(open, until: app.buttons["artifact-versions"])
+        XCTAssertTrue(app.staticTexts["Cannon Beach"].waitForExistence(timeout: 20))
+    }
+
+    func testPresentedArtifactThatIsGoneSaysSoAndCloses() {
+        let app = openRiver(["--companion-preview-artifact-presented-missing"])
+        let (bar, open, _) = presentationControls(app)
+        XCTAssertTrue(bar.staticTexts["Retired Chart"].exists)
+        let failure = element(app, "companion-artifact-presentation-failure")
+        waitAndTap(open, until: failure)
+        XCTAssertEqual(failure.label, "This artifact is no longer available.")
+        XCTAssertTrue(app.staticTexts["Couldn’t open Retired Chart"].exists)
+        XCTAssertFalse(app.staticTexts["Check the connection to your computer and try again."].exists)
+        capture("22-presented-artifact-gone")
+        let close = app.buttons["companion-artifact-presentation-close"]
+        assertMinimumTarget(close, "Close")
+        waitAndTap(close, untilGone: failure)
+        XCTAssertTrue(element(app, "companion-composer").wait(for: \.isHittable, toEqual: true, timeout: 10))
+        XCTAssertFalse(bar.exists, "Opening cleared it, even though the artifact is gone")
+    }
+
+    func testNoPresentationBarWithoutTheFlag() {
+        let app = openRiver()
+        XCTAssertTrue(element(app, "companion-composer").wait(for: \.isHittable, toEqual: true, timeout: 10))
+        XCTAssertFalse(element(app, "companion-artifact-presentation").waitForExistence(timeout: 3))
+        XCTAssertFalse(app.staticTexts["River would like to show you something"].exists)
+    }
 }

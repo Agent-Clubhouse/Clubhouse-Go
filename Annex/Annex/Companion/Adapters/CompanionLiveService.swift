@@ -167,6 +167,10 @@ import ClubhouseTransport
     /// Grant requests this connection saw resolved or answered, by host. A snapshot read before the answer can't bring
     /// one back; only its `grant_request:opened` (a lasting Allow that couldn't be saved) does. Cleared on reconnect.
     private var resolvedGrantRequests: [String: Set<String>] = [:]
+    /// Presentations dismissed, opened or closed, by host, under the control epoch they were seen in. A snapshot read
+    /// before the desktop cleared one, or a replayed `presented`, can't bring it back. Kept across reconnects; a new
+    /// epoch (the desktop restarted) starts empty, as ids can be reused.
+    private var dismissedArtifactPresentations: [String: (epoch: String?, ids: Set<String>)] = [:]
     /// The latest Dispatcher helper read per host. An older read that lands later is dropped.
     private var helperPermissionReads: [String: UUID] = [:]
 
@@ -1607,6 +1611,39 @@ import ClubhouseTransport
     func setProject(_ project: CompanionProjectTarget, inactive: Bool, clientCommandID: String) async throws -> CompanionProjectState {
         try await setProjectState(.setProjectInactive(projectID: project.projectID, inactive: inactive), project: project, id: clientCommandID)
     }
+    /// Clears a presentation here at once, then tells the desktop, which clears it on every paired phone. Sent on tap
+    /// and on dismiss. A desktop without the command only loses it here.
+    func dismissArtifactPresentation(_ presentation: CompanionArtifactPresentation, clientCommandID: String) async throws {
+        let hostID = presentation.hostID
+        // Cleared and recorded before any wait: a second Open or Dismiss of the same presentation sends nothing.
+        let first = tombstoneArtifactPresentation(presentation.id, hostID: hostID)
+        if hosts[hostID]?.artifactPresentations.contains(where: { $0.id == presentation.id }) == true {
+            hosts[hostID]?.artifactPresentations.removeAll { $0.id == presentation.id }
+            emitHosts()
+        }
+        guard first, let caps = capabilities[hostID], caps.supportsArtifactPresentations,
+              caps.commands.contains(AnnexAgentArtifact.Presentation.dismissCommand) else { return }
+        _ = try await execute(.dismissArtifactPresentation(agentID: presentation.entry.agentId, presentationID: presentation.id),
+                              id: clientCommandID, hostID: hostID)
+    }
+    /// Records a cleared presentation under the current epoch. False when it was already recorded.
+    private func tombstoneArtifactPresentation(_ id: String, hostID: String) -> Bool {
+        let epoch = snapshotEpochs[hostID] ?? capabilities[hostID]?.epoch
+        var entry = dismissedArtifactPresentations[hostID] ?? (epoch, [])
+        if let epoch, entry.epoch != epoch { entry = (epoch, []) }
+        let inserted = entry.ids.insert(id).inserted
+        dismissedArtifactPresentations[hostID] = entry
+        return inserted
+    }
+    /// The cleared presentations that still apply under `epoch`. A different epoch retires them.
+    private func dismissedArtifactPresentationIDs(hostID: String, epoch: String?) -> Set<String> {
+        guard let entry = dismissedArtifactPresentations[hostID] else { return [] }
+        if let epoch, let recorded = entry.epoch, recorded != epoch {
+            dismissedArtifactPresentations[hostID] = nil
+            return []
+        }
+        return entry.ids
+    }
     func dismissFinishedQuick(_ target: CompanionTarget, clientCommandID: String) async throws -> [CompanionFinishedRun] {
         try await changeFinishedQuick(.dismissFinishedQuick(projectID: target.projectID, agentID: target.agentID),
                                       project: .init(hostID: target.hostID, projectID: target.projectID), id: clientCommandID)
@@ -1779,6 +1816,7 @@ import ClubhouseTransport
     func remove(hostID: String) {
         registrationIntents.removeValue(forKey: hostID)
         consumedHelperRequests.remove(hostID: hostID)
+        dismissedArtifactPresentations.removeValue(forKey: hostID)
         roleOperations = roleOperations.filter { $0.key.hostID != hostID }
         workflowOperations = workflowOperations.filter { $0.key.hostID != hostID }
         policyReads = policyReads.filter { $0.key.target.hostID != hostID }
@@ -1874,6 +1912,7 @@ import ClubhouseTransport
         chatBases.removeAll()
         appUpdateCheckRevisions.removeAll()
         resolvedGrantRequests.removeAll()
+        dismissedArtifactPresentations.removeAll()
         dispatcherVoiceCallActive.removeAll()
         dispatcherVoiceUpdateSequence.removeAll()
         for id in hosts.keys {
@@ -1883,6 +1922,7 @@ import ClubhouseTransport
             hosts[id]?.appUpdateOutcome = nil
             hosts[id]?.controlEpoch = nil
             hosts[id]?.grantRequests.removeAll()
+            hosts[id]?.artifactPresentations.removeAll()
             hosts[id]?.dispatcherHelperPermissions.removeAll()
         }
         emitHosts()
@@ -2246,6 +2286,7 @@ import ClubhouseTransport
         if case .resyncRequired(.serverRestart) = event {
             projectionOrder[hostID, default: .init()].resetForServerRestart()
             retireProjectionReads(hostID: hostID)
+            dismissedArtifactPresentations[hostID] = nil
         }
         if case .message(let envelope) = event {
             if envelope.isBaseline {
@@ -2297,6 +2338,9 @@ import ClubhouseTransport
                 let resolved = resolvedGrantRequests[hostID] ?? []
                 let requests = payload["grantRequests"] ?? .array([])
                 hosts[hostID]?.grantRequests = Self.grantRequests(from: requests, hostID: hostID, epoch: epoch).filter { !resolved.contains($0.id) }
+                let dismissed = dismissedArtifactPresentationIDs(hostID: hostID, epoch: epoch)
+                hosts[hostID]?.artifactPresentations = AnnexAgentArtifact.Presentation.list(payload[AnnexAgentArtifact.Presentation.snapshotField])
+                    .filter { !dismissed.contains($0.presentationId) }.map { .init(hostID: hostID, entry: $0) }
                 snapshotEpochs[hostID] = epoch
                 applyAppUpdate(payload["appUpdate"], hostID: hostID)
                 emitHosts()
@@ -2340,6 +2384,17 @@ import ClubhouseTransport
             if let id = payload["requestId"]?.string { resolvedGrantRequests[hostID]?.remove(id) }
         case "grant_request:resolved":
             dropGrantRequests(payload["requestIds"].arrayValue.compactMap(\.string), hostID: hostID)
+        case AnnexAgentArtifact.Presentation.event:
+            guard let change = AnnexAgentArtifact.PresentationChange.decode(payload) else { return }
+            // A closed or dismissed id stays gone, even if its `presented` or an older snapshot arrives later.
+            if change.action != .presented { _ = tombstoneArtifactPresentation(change.presentationId, hostID: hostID) }
+            guard change.action != .presented
+                    || !dismissedArtifactPresentationIDs(hostID: hostID, epoch: envelope.controlEpoch ?? envelope.epoch).contains(change.presentationId),
+                  let current = hosts[hostID]?.artifactPresentations else { return }
+            let next = change.applied(to: current.map(\.entry)).map { CompanionArtifactPresentation(hostID: hostID, entry: $0) }
+            guard next != current else { return }
+            hosts[hostID]?.artifactPresentations = next
+            emitHosts()
         default: break
         }
     }
@@ -3238,12 +3293,14 @@ import ClubhouseTransport
                         expiredCommandIDs.formUnion(old)
                         for key in old { savedCommands[key] = nil }
                         resolvedGrantRequests[hostID] = nil
+                        dismissedArtifactPresentations[hostID] = nil
                         updateEpochChanged.insert(hostID)
                         if snapshotEpochs[hostID] != newCapabilities?.epoch {
                             hosts[hostID]?.groupProjects = nil
                             hosts[hostID]?.groupProjectsError = nil
                             hosts[hostID]?.appUpdate = nil
                             hosts[hostID]?.grantRequests = []
+                            hosts[hostID]?.artifactPresentations = []
                         }
                     }
                 }
@@ -3258,6 +3315,7 @@ import ClubhouseTransport
                 if let epoch = newCapabilities?.epoch { hosts[hostID]?.controlEpoch = epoch }
                 hosts[hostID]?.freshensQuietly = newCapabilities?.supportsProgressiveSnapshot == true
                 hosts[hostID]?.canControl = newCapabilities != nil
+                hosts[hostID]?.artifactPresentationsSupported = newCapabilities?.supportsArtifactPresentations == true
                 reconcileUpdateOutcome(hostID: hostID)
                 if case .bool(let enabled)? = rawCaps?["richContent"]?["enabled"] {
                     hosts[hostID]?.richContentAvailable = enabled
@@ -4915,6 +4973,9 @@ import ClubhouseTransport
         }
     }
 }
+
+/// "Would like to show you something", for computers that offer `agentArtifacts.presentation`.
+extension CompanionLiveService: CompanionArtifactPresentationService {}
 
 /// Artifact comments, for computers that offer them. An older one is never asked.
 extension CompanionLiveService: CompanionArtifactCommentService {

@@ -47,6 +47,8 @@ nonisolated public struct AnnexCommand: Sendable, Equatable {
         case requestAppUpdate
         case checkAppUpdate
         case cancelAppUpdate(requestID: String)
+        /// Clears what an agent presents (`agentArtifacts.presentation` v1), on every paired phone.
+        case dismissArtifactPresentation(agentID: String, presentationID: String)
     }
     /// What `grant.answer` takes. Offer only those the request's `answers` list.
     public enum GrantAnswer: String, Sendable, Equatable, CaseIterable {
@@ -76,7 +78,8 @@ nonisolated public struct AnnexCommand: Sendable, Equatable {
         case .send(let agent, _, _, _, _), .interrupt(let agent, _), .removeQueued(let agent, _, _), .permission(let agent, _, _, _, _),
              .question(let agent, _, _, _), .start(let agent, _, _, _, _), .stop(let agent, _),
              .providerPreviewV2(let agent, _, _), .providerChangeV2(let agent, _, _, _), .providerStartV2(let agent, _, _),
-             .setModel(let agent, _, _, _), .setLevel(let agent, _, _), .dismissFinishedQuick(_, let agent), .handoff(let agent, _):
+             .setModel(let agent, _, _, _), .setLevel(let agent, _, _), .dismissFinishedQuick(_, let agent), .handoff(let agent, _),
+             .dismissArtifactPresentation(let agent, _):
             agent
         case .update(let update): update.agentID
         case .spawn, .create, .groupCreate, .setProjectPinned, .setProjectInactive, .clearFinishedQuick, .helperApprove, .helperDecline,
@@ -118,6 +121,7 @@ nonisolated public struct AnnexCommand: Sendable, Equatable {
         case .requestAppUpdate: "app.update.request"
         case .checkAppUpdate: "app.update.check"
         case .cancelAppUpdate: "app.update.cancel"
+        case .dismissArtifactPresentation: AnnexAgentArtifact.Presentation.dismissCommand
         }
     }
     /// The desktop's permission ladder, lowest first. `chat.setLevel` refuses anything else.
@@ -242,6 +246,8 @@ nonisolated public struct AnnexCommand: Sendable, Equatable {
         case .requestAppUpdate, .checkAppUpdate: break
         case .cancelAppUpdate(let request):
             v["requestId"] = try requireText(request)
+        case .dismissArtifactPresentation(let agent, let presentation):
+            v["agentId"] = try requireText(agent); v["presentationId"] = try requireText(presentation)
         case .answerGrant(let request, let answer, let updateMode, let reviewedDigest):
             v["requestId"] = try requireText(request); v["answer"] = .string(answer.rawValue)
             if let updateMode {
@@ -520,6 +526,8 @@ nonisolated public struct AnnexCapabilities: Decodable, Sendable {
     public let agentArtifacts: AgentArtifacts?
     public var supportsAgentArtifacts: Bool { controlAvailable == true && agentArtifacts?.isSupported == true }
     public var supportsAgentArtifactComments: Bool { controlAvailable == true && agentArtifacts?.supportsComments == true }
+    /// "Would like to show you something" (`agentArtifacts.presentation` v1). Without it the phone shows no bar.
+    public var supportsArtifactPresentations: Bool { controlAvailable == true && agentArtifacts?.supportsPresentations == true }
     public let richContent: RichContent?
     public var supportsZIPListing: Bool { richContent?.enabled == true && richContent?.zipListing?.version == 1 && richContent?.zipListing?.caps.isSupported == true }
     public struct CommandReceipts: Decodable, Sendable {
